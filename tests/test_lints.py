@@ -295,3 +295,62 @@ class TestTodoOpsNotSnapshots:
             "const entry = withSettle(state, op);", 'const entry = withSettle(state, op);\n\t\t\t\tstate = applyOp(state, entry);'
         )
         assert [v.split("——")[0] for v in mod.violations(eager)] == ["内存状态先于落盘更新"]
+
+
+class TestGithooksSkipIsLoud:
+    def deployed(self):
+        mod = load("githooks_skip_is_loud")
+        if not (mod.HOOKS_DIR / "pre-commit").is_file() or mod.missing_tools():
+            pytest.skip(f"没有可测的部署钩子或环境缺件: {mod.HOOKS_DIR}")
+        return mod
+
+    def verdicts(self, mod, tmp_path, name: str, pre: str, post: str | None, only: list[str]) -> list[str]:
+        target = tmp_path / name
+        target.mkdir()
+        (target / "pre-commit").write_text(pre)
+        if post is not None:
+            (target / "post-commit").write_text(post)
+            (target / "post-commit").chmod(0o755)
+        (target / "pre-commit").chmod(0o755)
+        return [item.split("——")[0] for item in mod.lint(target, only=only)]
+
+    def test_absent_hooks_dir_passes(self, tmp_path) -> None:
+        mod = load("githooks_skip_is_loud")
+        assert mod.lint(tmp_path / "nope") == []
+
+    def test_each_regression_flagged(self, tmp_path) -> None:
+        mod = self.deployed()
+        pre = (mod.HOOKS_DIR / "pre-commit").read_text()
+        post = (mod.HOOKS_DIR / "post-commit").read_text()
+        prefix = f"{mod.NAME}: "
+
+        def mutated(before: str, after: str) -> str:
+            assert after != before, "变异没有生效:钩子的写法变了,测试里的替换串要跟着改"
+            return after
+
+        low = ["low_memory_blocks_unless_declared"]
+        no_tests = ["repo_without_tests_commits_with_banner"]
+        no_py = ["no_py_change_gets_one_line_note"]
+        stale = ["stale_reason_file_is_not_misattributed"]
+        secrets = ["secrets_check_survives_huge_staged_list"]
+        cases = [
+            ("silent-memory", mutated(pre, re.sub(r'  echo "blocked: 内存不足.*?\n  exit 1\n', "  exit 0\n", pre, flags=re.DOTALL)), post, low, ["内存不足且未声明"] * 2),
+            ("traceless", mutated(pre, pre.replace("  printf '%s\\n%s\\n' \"$1\" \"$2\" > \"$reason_file\"\n", "")), post, low, ["内存不足且已声明"] * 2),
+            ("no-post", pre, None, no_tests, ["post-commit 不存在"]),
+            ("headerless", pre, mutated(post, re.sub(r'echo "#+ 提交 [^\n]*\n', "", post)), low, ["内存不足且已声明"] * 2),
+            ("keeps-file", pre, mutated(post, post.replace('rm -f "$reason_file"\n', "")), low, ["内存不足且已声明"] * 2),
+            (
+                "piped-grep",
+                mutated(pre, pre.replace("grep -qE '(^|/)\\.env$|\\.(pem|key)$' <<<\"$staged\"", 'printf \'%s\' "$staged" | grep -qE \'(^|/)\\.env$|\\.(pem|key)$\'')),
+                post,
+                secrets,
+                ["约 2MB 的暂存清单里藏着 .env"],
+            ),
+            ("py-blind", mutated(pre, pre.replace("if ! grep -qE '\\.py$' <<<\"$staged\"; then", "if grep -qE '\\.py$' <<<\"$staged\"; then")), post, no_py + no_tests, ["暂存区没有 .py", "仓里没有测试"]),
+            ("na-as-warn", mutated(pre, pre.replace('skip_tests na "无 .py 变更"', 'skip_tests warn "无 .py 变更"')), post, no_py, ["暂存区没有 .py"]),
+            ("exit-five-blocks", mutated(pre, pre.replace('if [ "$code" -eq 5 ]; then', 'if [ "$code" -eq 55 ]; then')), post, no_tests, ["仓里没有测试"]),
+            ("stale-blind", mutated(pre, pre.replace('rm -f "$reason_file"\n', "")), post, stale, ["上一次中断留下的原因文件"]),
+            ("renamed-reading", mutated(pre, pre.replace("avail_mb=", "avail=")), post, no_tests, ["pre-commit 里读内存的两行(avail_mb=…／big_python=…)认不出来了,lint 注入不了读数"]),
+        ]
+        for name, hook_pre, hook_post, only, expected in cases:
+            assert self.verdicts(mod, tmp_path, name, hook_pre, hook_post, only) == [prefix + item for item in expected], name
