@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
-import type { ExtensionAPI, ToolRenderers } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, ExtensionUIContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 export const BUILTIN_TOOLS = new Set(["bash", "powershell", "read", "edit", "write", "grep", "find", "ls", "codemode"]);
 export const MCP_PREFIX = "mcp__";
@@ -12,10 +12,17 @@ const CONTROL_SEQUENCES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][0-2A-Z]/g;
 const LEFTOVER_CONTROL_CHARS = /[\x00-\x08\x0B-\x1F\x7F]/g;
 const BLANK_RUNS = /\s+/g;
 const ANY_BLANK = /\s/;
+const ANY_VISIBLE = /\S/;
 const CODEMODE_HEADER = /^(?:Script (?:completed|failed|error:)|Output:|Wall time [\d.]+ seconds)$/;
 const CODEMODE_OPTIONS_LINE = /^\/\/ @options:/;
 const NESTED_STATUS = new Map<string, readonly [string, string]>([["running", ["warning", "…"]], ["ok", ["success", "✓"]], ["error", ["error", "✗"]], ["cancelled", ["muted", "⊘"]]]);
 const RUNNING_MARK: readonly [string, string] = ["warning", "…"];
+export const LOOP_STEP_CAP = 1000;
+export const LOOP_ORPHAN_CAP = 6000;
+export const LOOP_PASSAGE_CHARS = 4000;
+export const LOOP_PASSAGE_ROWS = 40;
+export const LOOP_TICK_MS = 1000;
+export const LOOP_TICK_CAP = 3600;
 
 export class DelegateToDefault extends Error {
 	constructor(slot: "renderCall" | "renderResult") {
@@ -26,7 +33,26 @@ export class DelegateToDefault extends Error {
 type RenderCall = NonNullable<ToolRenderers["renderCall"]>;
 export type RenderContext = Parameters<RenderCall>[2];
 type ThemeLike = { fg(color: string, text: string): string; bold(text: string): string };
-type Tail = { truncateToWidth(text: string, maxWidth: number, ellipsis?: string): string };
+type Tail = { truncateToWidth(text: string, maxWidth: number, ellipsis?: string): string; wrapTextWithAnsi(text: string, width: number): string[] };
+type Theme = Parameters<RenderCall>[1];
+export type Passage = { text: string; head: string };
+export type LoopStep = {
+	id: string;
+	name: string;
+	loop: Loop;
+	above: Passage[];
+	below: Passage[];
+	openAbove: Set<number> | undefined;
+	openBelow: Set<number> | undefined;
+	flips: { above: (() => void)[]; below: (() => void)[] } | undefined;
+	startedAt: number | undefined;
+	endedAt: number | undefined;
+	isError: boolean;
+	invalidate: (() => void) | undefined;
+};
+export type Loop = { key: string; steps: LoopStep[]; closed: boolean; open: boolean; flip: () => void };
+export type LoopAccess = { log: LoopLog; folding: () => boolean; forceOpen: () => boolean; now: () => number };
+type Host = Pick<ExtensionAPI, "on" | "getSettings">;
 export type NestedCall = { name?: unknown; status?: unknown; durationMs?: unknown };
 type ResultLike = { content: Array<{ type: string; text?: string }>; details?: { calls?: NestedCall[] } };
 type ContextLike = Pick<RenderContext, "argsComplete" | "isPartial" | "isError" | "durationMs" | "outputPad" | "expanded">;
@@ -191,10 +217,333 @@ export function takesOver(toolName: string, base: ToolRenderers | undefined): bo
 	return !base?.renderCall && !base?.renderResult;
 }
 
+export function passageText(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	const text = meaningfulLines(raw).map((line) => line.trim()).join("\n");
+	return text.length > LOOP_PASSAGE_CHARS ? `${text.slice(0, LOOP_PASSAGE_CHARS)}…` : text;
+}
+
+function toPassage(text: string): Passage {
+	return { text, head: text.split("\n", 1)[0] };
+}
+
+type Block = { type?: unknown; id?: unknown; name?: unknown; thinking?: unknown; text?: unknown };
+
+function blocks(message: unknown): Block[] {
+	const content = (message as { content?: unknown } | null)?.content;
+	return Array.isArray(content) ? (content as Block[]) : [];
+}
+
+function speaks(block: Block | undefined): boolean {
+	return block?.type === "text" && typeof block.text === "string" && ANY_VISIBLE.test(block.text);
+}
+
+export function countThoughts(loop: Loop): number {
+	let total = 0;
+	for (const step of loop.steps) total += step.above.length + step.below.length;
+	return total;
+}
+
+export function countFailed(loop: Loop): number {
+	let total = 0;
+	for (const step of loop.steps) if (step.isError) total++;
+	return total;
+}
+
+export function loopFoldable(loop: Loop): boolean {
+	return loop.steps.length + countThoughts(loop) >= 2;
+}
+
+export function runningStep(loop: Loop): LoopStep | undefined {
+	return loop.steps.findLast((step) => step.startedAt !== undefined && step.endedAt === undefined);
+}
+
+export function loopSpan(loop: Loop, now: number): number | undefined {
+	const first = loop.steps.find((step) => step.startedAt !== undefined)?.startedAt;
+	const last = loop.steps.findLast((step) => step.endedAt !== undefined)?.endedAt;
+	return first === undefined || last === undefined ? undefined : Math.max(0, last - first);
+}
+
+export function loopOverview(loop: Loop, expanded: boolean, now: number, theme: ThemeLike): string {
+	const muted = (text: string) => theme.fg("muted", text);
+	const thoughts = countThoughts(loop);
+	const body = thoughts > 0 ? `思考 ×${thoughts} · 工具 ×${loop.steps.length}` : `工具 ×${loop.steps.length}`;
+	let progress = muted("…");
+	if (loop.closed) {
+		const span = loopSpan(loop, now);
+		if (span !== undefined) progress = muted(formatDuration(span));
+	} else {
+		const last = runningStep(loop);
+		if (last) progress = theme.fg("warning", `${toolLabel(last.name)} ${formatDuration(Math.max(0, now - last.startedAt!))}`);
+	}
+	const failed = countFailed(loop);
+	return `${muted(expanded ? "▾" : "▸")} ${muted(body)} · ${progress}${failed > 0 ? ` ${theme.fg("error", `✗ ${failed}`)}` : ""}`;
+}
+
+function toolLabel(name: string): string {
+	return name.startsWith(MCP_PREFIX) ? mcpLabel(name) : name;
+}
+
+export function segmentFlip(step: LoopStep, side: "above" | "below", index: number): () => void {
+	const flips = (step.flips ??= { above: [], below: [] })[side];
+	return (flips[index] ??= () => {
+		const open = side === "above" ? (step.openAbove ??= new Set<number>()) : (step.openBelow ??= new Set<number>());
+		if (!open.delete(index)) open.add(index);
+		step.invalidate?.();
+	});
+}
+
+export class LoopLog {
+	steps = new Map<string, LoopStep>();
+	loops: Loop[] = [];
+	orphans = new Map<string, () => void>();
+	private opaque = new Set<string>();
+	private owned = new Set<string>();
+	private pending = new Set<string>();
+	private current: Loop | undefined;
+	private recent: Loop | undefined;
+	private carry: string[] = [];
+	private absorbed: WeakSet<object> = new WeakSet();
+	private messageAt: number | undefined;
+	private clock: () => number;
+
+	constructor(clock: () => number = Date.now) {
+		this.clock = clock;
+	}
+
+	private makeLoop(key: string): Loop {
+		const loop: Loop = { key, steps: [], closed: false, open: false, flip: () => this.flip(loop) };
+		this.loops.push(loop);
+		return loop;
+	}
+
+	private flip(loop: Loop) {
+		loop.open = !loop.open;
+		this.refresh(loop);
+	}
+
+	private touch(touched: Loop[], loop: Loop | undefined) {
+		if (loop && !touched.includes(loop)) touched.push(loop);
+	}
+
+	private detach(step: LoopStep): Loop {
+		const former = step.loop;
+		const at = former.steps.indexOf(step);
+		if (at >= 0) former.steps.splice(at, 1);
+		const loop: Loop = { key: step.id, steps: [step], closed: true, open: false, flip: () => this.refresh(loop) };
+		step.loop = loop;
+		this.loops.push(loop);
+		return former;
+	}
+
+	private evict() {
+		while (this.steps.size > LOOP_STEP_CAP && this.loops.length > 1 && this.loops[0] !== this.current) {
+			for (const step of this.loops[0].steps) {
+				this.steps.delete(step.id);
+				this.pending.delete(step.id);
+			}
+			this.loops.shift();
+		}
+	}
+
+	step(id: string, name: string): LoopStep {
+		const known = this.steps.get(id);
+		if (known) return known;
+		this.current ??= this.makeLoop(id);
+		const step: LoopStep = { id, name, loop: this.current, above: [], below: [], openAbove: undefined, openBelow: undefined, flips: undefined, startedAt: undefined, endedAt: undefined, isError: false, invalidate: undefined };
+		this.current.steps.push(step);
+		this.steps.set(id, step);
+		this.evict();
+		return step;
+	}
+
+	classify(toolName: string, owned: boolean) {
+		(owned ? this.owned : this.opaque).add(toolName);
+	}
+
+	isOpaque(step: LoopStep): boolean {
+		return this.opaque.has(step.name) && !this.owned.has(step.name);
+	}
+
+	firstOwned(loop: Loop): LoopStep | undefined {
+		return loop.steps.find((step) => !this.isOpaque(step));
+	}
+
+	lastOwned(loop: Loop | undefined): LoopStep | undefined {
+		return loop?.steps.findLast((step) => !this.isOpaque(step));
+	}
+
+	calls(message: unknown): Loop[] {
+		const touched: Loop[] = [];
+		for (const block of blocks(message)) {
+			if (speaks(block)) this.touch(touched, this.cut());
+			else if (block?.type === "toolCall" && typeof block.id === "string" && !this.steps.has(block.id)) this.touch(touched, this.step(block.id, String(block.name ?? "")).loop);
+		}
+		return touched;
+	}
+
+	message(message: object): Loop[] {
+		if (this.absorbed.has(message)) return [];
+		this.absorbed.add(message);
+		const touched: Loop[] = [];
+		const called: LoopStep[] = [];
+		let pending = this.carry;
+		this.carry = [];
+		for (const block of blocks(message)) {
+			if (block?.type === "thinking") {
+				const text = passageText(block.thinking);
+				if (text) pending.push(text);
+			} else if (block?.type === "toolCall" && typeof block.id === "string") {
+				const step = this.step(block.id, String(block.name ?? ""));
+				if (pending.length > 0) step.above.push(...pending.map(toPassage));
+				pending = [];
+				called.push(step);
+				this.touch(touched, step.loop);
+			} else if (speaks(block)) {
+				this.settlePassages(pending);
+				pending = [];
+				this.touch(touched, this.cut() ?? this.recent);
+			}
+		}
+		this.carry = pending;
+		const stopReason = (message as { stopReason?: unknown }).stopReason;
+		if (stopReason === "error" || stopReason === "aborted") {
+			for (const step of called) if (step.startedAt === undefined) this.touch(touched, this.detach(step));
+		}
+		return touched;
+	}
+
+	private settlePassages(pending: string[]) {
+		if (pending.length === 0) return;
+		const last = (this.current ?? this.recent)?.steps.at(-1);
+		if (last) last.below.push(...pending.map(toPassage));
+	}
+
+	cut(): Loop | undefined {
+		const loop = this.current;
+		this.current = undefined;
+		if (!loop) return undefined;
+		loop.closed = true;
+		this.recent = loop;
+		return loop;
+	}
+
+	breakOff(): Loop | undefined {
+		this.carry = [];
+		return this.cut();
+	}
+
+	started(id: string, name: string): Loop {
+		const step = this.step(id, name);
+		if (step.startedAt === undefined) step.startedAt = this.clock();
+		this.pending.add(id);
+		return step.loop;
+	}
+
+	ended(id: string, isError: boolean): Loop | undefined {
+		this.pending.delete(id);
+		const step = this.steps.get(id);
+		if (!step || step.endedAt !== undefined) return undefined;
+		step.endedAt = this.clock();
+		step.isError = isError;
+		return step.loop;
+	}
+
+	running(): boolean {
+		return this.pending.size > 0;
+	}
+
+	currentLoop(): Loop | undefined {
+		return this.current;
+	}
+
+	settle(): Loop[] {
+		const touched: Loop[] = [];
+		const stale = [...this.pending];
+		this.pending.clear();
+		for (const id of stale) {
+			const step = this.steps.get(id);
+			if (!step) continue;
+			step.endedAt = this.clock();
+			step.isError = true;
+			if (!touched.includes(step.loop)) touched.push(step.loop);
+		}
+		const loop = this.breakOff();
+		if (loop && !touched.includes(loop)) touched.push(loop);
+		return touched;
+	}
+
+	refresh(loop: Loop | undefined) {
+		for (const step of loop?.steps ?? []) step.invalidate?.();
+	}
+
+	redraw() {
+		for (const step of this.steps.values()) step.invalidate?.();
+		this.flush();
+	}
+
+	orphan(id: string, invalidate: () => void) {
+		if (this.orphans.size < LOOP_ORPHAN_CAP) this.orphans.set(id, invalidate);
+	}
+
+	flush() {
+		const waiting = [...this.orphans.values()];
+		this.orphans.clear();
+		for (const invalidate of waiting) invalidate();
+	}
+
+	rebuild(entries: readonly unknown[]) {
+		const waiting = [...this.orphans.values()];
+		this.steps.clear();
+		this.loops.length = 0;
+		this.orphans.clear();
+		this.pending.clear();
+		this.current = undefined;
+		this.recent = undefined;
+		this.carry = [];
+		this.messageAt = undefined;
+		this.absorbed = new WeakSet<object>();
+		for (const entry of entries) this.replay(entry);
+		this.breakOff();
+		this.messageAt = undefined;
+		for (const invalidate of waiting) invalidate();
+	}
+
+	private replay(entry: unknown) {
+		const record = entry as { timestamp?: unknown; message?: { role?: unknown; toolCallId?: unknown; isError?: unknown } } | null;
+		const message = record?.message;
+		if (!message) return;
+		const at = typeof record?.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
+		if (message.role === "assistant") {
+			if (!Number.isNaN(at)) this.messageAt = at;
+			this.message(message);
+		} else if (message.role === "user") this.breakOff();
+		else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
+			const step = this.steps.get(message.toolCallId);
+			if (!step || Number.isNaN(at)) return;
+			step.startedAt ??= this.messageAt ?? at;
+			step.endedAt = at;
+			step.isError = message.isError === true;
+		}
+	}
+}
+
+export function loopMode(loop: LoopAccess, step: LoopStep): "plain" | "overview" | "hidden" | "open" {
+	if (!loop.folding() || loop.log.isOpaque(step) || !loopFoldable(step.loop)) return "plain";
+	if (loop.forceOpen() || step.loop.open) return "open";
+	return loop.log.lastOwned(step.loop) === step ? "overview" : "hidden";
+}
+
+export type Row = string | { text: string; act?: () => void } | { para: Passage; open: boolean; act: () => void; tint: (text: string) => string };
+
+export function pushParagraphs(rows: Row[], passages: Passage[], open: Set<number> | undefined, flipOf: (index: number) => () => void, tint: (text: string) => string): void {
+	for (let index = 0; index < passages.length; index++) rows.push({ para: passages[index], open: open?.has(index) === true, act: flipOf(index), tint });
+}
+
 export class RenderedRow implements Component {
-	private lines: string[] = [];
+	private plan: Row[] = [];
 	private pad = 0;
-	private cache: { lines: string[]; pad: number; width: number; output: string[] } | undefined;
+	private cache: { plan: Row[]; pad: number; width: number; output: string[]; hit: number[] } | undefined;
 	private tail: Tail;
 
 	constructor(tail: Tail) {
@@ -202,8 +551,12 @@ export class RenderedRow implements Component {
 	}
 
 	setLines(lines: string[], pad: number) {
-		if (lines === this.lines && pad === this.pad) return;
-		this.lines = lines;
+		this.setRows(lines, pad);
+	}
+
+	setRows(rows: Row[], pad: number) {
+		if (rows === this.plan && pad === this.pad) return;
+		this.plan = rows;
 		this.pad = pad;
 		this.cache = undefined;
 	}
@@ -213,74 +566,280 @@ export class RenderedRow implements Component {
 	}
 
 	render(width: number): string[] {
-		if (this.cache && this.cache.lines === this.lines && this.cache.pad === this.pad && this.cache.width === width) return this.cache.output;
+		if (this.cache && this.cache.plan === this.plan && this.cache.pad === this.pad && this.cache.width === width) return this.cache.output;
 		const room = Math.max(1, width - this.pad - 1);
 		const prefix = " ".repeat(this.pad);
-		const output = this.lines.map((line) => prefix + this.tail.truncateToWidth(line, room, "…"));
-		this.cache = { lines: this.lines, pad: this.pad, width, output };
+		const output: string[] = [];
+		const hit: number[] = [];
+		for (let index = 0; index < this.plan.length; index++) {
+			const row = this.plan[index];
+			if (typeof row !== "string" && "para" in row) this.paragraph(row, room, prefix, output, hit, index);
+			else hit.push(output.push(prefix + this.tail.truncateToWidth(typeof row === "string" ? row : row.text, room, "…")) - 1);
+		}
+		this.cache = { plan: this.plan, pad: this.pad, width, output, hit };
 		return output;
+	}
+
+	private paragraph(row: Extract<Row, { para: Passage }>, room: number, prefix: string, output: string[], hit: number[], index: number) {
+		const emit = (text: string) => hit.push(output.push(prefix + this.tail.truncateToWidth(row.tint(text), room, "…")) - 1);
+		if (!row.open) return emit(`▸ ${row.para.head}`);
+		const lines: string[] = [];
+		let overflow = false;
+		outer: for (const line of row.para.text.split("\n")) {
+			for (const part of this.tail.wrapTextWithAnsi(line, Math.max(1, room - 2))) {
+				if (lines.length >= LOOP_PASSAGE_ROWS) {
+					overflow = true;
+					break outer;
+				}
+				lines.push(part);
+			}
+		}
+		for (let at = 0; at < lines.length; at++) emit(at === 0 ? `▾ ${lines[at]}` : `  ${lines[at]}`);
+		if (overflow) emit("  …");
+	}
+
+	handleMouse(event: TuiMouseEvent): { handled: boolean } | undefined {
+		if (!this.cache || event.type !== "click" || event.button !== "left") return undefined;
+		const row = this.plan[this.cache.hit[event.y]];
+		if (typeof row === "string" || !row.act) return undefined;
+		row.act();
+		return { handled: true };
 	}
 }
 
 export class PaddedFrame implements Component {
-	private cache: { width: number; output: string[] } | undefined;
+	private cache: { width: number; output: string[]; innerRow: number; followRow: number } | undefined;
 	readonly inner: Component;
 	private pad: number;
+	private lead: Component | undefined;
+	private follow: Component | undefined;
 
-	constructor(inner: Component, pad: number) {
+	constructor(inner: Component, pad: number, lead?: Component, follow?: Component) {
 		this.inner = inner;
 		this.pad = pad;
+		this.lead = lead;
+		this.follow = follow;
 	}
 
 	invalidate() {
 		this.cache = undefined;
+		this.lead?.invalidate();
 		this.inner.invalidate();
+		this.follow?.invalidate();
 	}
 
 	render(width: number): string[] {
 		if (this.cache && this.cache.width === width) return this.cache.output;
 		const prefix = " ".repeat(this.pad);
-		const output = this.inner.render(Math.max(1, width - this.pad)).map((line) => prefix + line);
-		this.cache = { width, output };
+		const output: string[] = [];
+		if (this.lead) output.push(...this.lead.render(width));
+		const innerRow = output.length;
+		for (const line of this.inner.render(Math.max(1, width - this.pad))) output.push(prefix + line);
+		const followRow = output.length;
+		if (this.follow) output.push(...this.follow.render(width));
+		this.cache = { width, output, innerRow, followRow };
 		return output;
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (!this.cache) return undefined;
+		if (this.lead && event.y < this.cache.innerRow) return this.lead.handleMouse?.(event);
+		if (this.follow && event.y >= this.cache.followRow) return this.follow.handleMouse?.({ ...event, y: event.y - this.cache.followRow, height: this.cache.output.length - this.cache.followRow });
+		return undefined;
 	}
 }
 
-export function createQuietRenderers(toolName: string, base: ToolRenderers | undefined, tail: Tail): ToolRenderers {
+export function createQuietRenderers(toolName: string, base: ToolRenderers | undefined, tail: Tail, loop?: LoopAccess): ToolRenderers {
 	const renderer = (slot: "renderCall" | "renderResult") => (base?.[slot] as ((...args: unknown[]) => Component) | undefined);
 	const innerComponent = (last: Component | undefined): Component | undefined => (last instanceof PaddedFrame ? last.inner : last instanceof RenderedRow ? undefined : last);
 	const row = (last: Component | undefined) => (last instanceof RenderedRow ? last : new RenderedRow(tail));
 	const resultLines = toolName === "codemode" ? codemodeResultLines : foldedResultLines;
+	const state = (context: RenderContext, key: string) => ((context.state as Record<string, RenderedRow | undefined>)[key] ??= new RenderedRow(tail));
+	const claim = (context: RenderContext): LoopStep | undefined => {
+		if (!loop) return undefined;
+		const step = loop.log.steps.get(context.toolCallId);
+		if (!step) {
+			loop.log.orphan(context.toolCallId, context.invalidate);
+			return undefined;
+		}
+		step.invalidate = context.invalidate;
+		loop.log.orphans.delete(step.id);
+		return step;
+	};
+	const tint = (theme: Theme) => (text: string) => theme.fg("thinkingText", theme.italic(text));
+	const blank = (context: RenderContext) => {
+		const target = row(context.lastComponent);
+		target.setLines([], context.outputPad);
+		return target;
+	};
+	const headRows = (step: LoopStep, theme: Theme): Row[] => {
+		const rows: Row[] = [];
+		if (step === loop?.log.firstOwned(step.loop)) rows.push({ text: loopOverview(step.loop, true, loop.now(), theme), act: step.loop.flip });
+		pushParagraphs(rows, step.above, step.openAbove, (index) => segmentFlip(step, "above", index), tint(theme));
+		return rows;
+	};
+	const tailRows = (step: LoopStep, theme: Theme): Row[] => {
+		const rows: Row[] = [];
+		pushParagraphs(rows, step.below, step.openBelow, (index) => segmentFlip(step, "below", index), tint(theme));
+		return rows;
+	};
 	return {
 		renderShell: "self",
 		renderCall(args, theme, context) {
+			const step = claim(context);
+			const mode = step && loop ? loopMode(loop, step) : "plain";
+			if (mode === "hidden") return blank(context);
+			if (step && loop && mode === "overview") {
+				const target = row(context.lastComponent);
+				target.setRows([{ text: loopOverview(step.loop, false, loop.now(), theme), act: step.loop.flip }], context.outputPad);
+				return target;
+			}
 			if (context.expanded) {
 				const call = renderer("renderCall");
 				if (!call) throw new DelegateToDefault("renderCall");
-				return call(args, theme, { ...context, lastComponent: innerComponent(context.lastComponent) });
+				const inner = call(args, theme, { ...context, lastComponent: innerComponent(context.lastComponent) });
+				const head = step && mode === "open" ? headRows(step, theme) : [];
+				if (head.length === 0) return inner;
+				const lead = state(context, "lead");
+				lead.setRows(head, context.outputPad);
+				return new PaddedFrame(inner, 0, lead);
 			}
 			const target = row(context.lastComponent);
+			if (step && loop && mode === "open") {
+				const rows = headRows(step, theme);
+				rows.push(callSummary(toolName, args, theme) + statusSuffix(context, theme));
+				target.setRows(rows, context.outputPad);
+				return target;
+			}
 			target.setLines([callSummary(toolName, args, theme) + statusSuffix(context, theme)], context.outputPad);
 			return target;
 		},
 		renderResult(result, options, theme, context) {
+			const step = claim(context);
+			const mode = step && loop ? loopMode(loop, step) : "plain";
+			if (mode === "hidden" || mode === "overview") return blank(context);
+			const tail = step && loop && mode === "open" && loop.log.lastOwned(step.loop) === step ? tailRows(step, theme) : [];
 			if (options.expanded) {
 				const render = renderer("renderResult");
 				if (!render) throw new DelegateToDefault("renderResult");
-				return new PaddedFrame(render(result, options, theme, { ...context, lastComponent: innerComponent(context.lastComponent) }), context.outputPad);
+				const inner = render(result, options, theme, { ...context, lastComponent: innerComponent(context.lastComponent) });
+				if (tail.length === 0) return new PaddedFrame(inner, context.outputPad);
+				const follow = state(context, "follow");
+				follow.setRows(tail, context.outputPad);
+				return new PaddedFrame(inner, context.outputPad, undefined, follow);
 			}
+			const lines = resultLines(result, context, theme);
 			const target = row(context.lastComponent);
-			target.setLines(resultLines(result, context, theme), context.outputPad);
+			if (tail.length === 0) target.setLines(lines, context.outputPad);
+			else target.setRows([...lines, ...tail], context.outputPad);
 			return target;
 		},
 	};
 }
 
-export default async function (pi: ExtensionAPI) {
-	const { truncateToWidth } = await import("@earendil-works/pi-tui");
-	const tail: Tail = { truncateToWidth };
+function hidesThinking(pi: { getSettings?: () => { hideThinkingBlock?: unknown } | undefined }): boolean {
+	return pi.getSettings?.()?.hideThinkingBlock === true;
+}
+
+let armed: { timer: ReturnType<typeof setTimeout>; ticks: number } | undefined;
+
+function armTicker(log: LoopLog) {
+	if (armed) return;
+	const state = { timer: setTimeout(() => fireTicker(log, state), LOOP_TICK_MS), ticks: 0 };
+	armed = state;
+}
+
+function fireTicker(log: LoopLog, state: { timer: ReturnType<typeof setTimeout>; ticks: number }) {
+	if (armed !== state) return;
+	if (!log.running() || ++state.ticks > LOOP_TICK_CAP) {
+		armed = undefined;
+		return;
+	}
+	log.lastOwned(log.currentLoop())?.invalidate?.();
+	state.timer = setTimeout(() => fireTicker(log, state), LOOP_TICK_MS);
+}
+
+function disarmTicker() {
+	if (!armed) return;
+	clearTimeout(armed.timer);
+	armed = undefined;
+}
+
+export function wireLoop(pi: Host, clock: () => number = Date.now): LoopAccess {
+	const log = new LoopLog(clock);
+	const loop: LoopAccess = { log, folding: () => hidesThinking(pi), forceOpen: () => liveView()?.getToolsExpanded?.() === true, now: clock };
+	const redraw = (loops: readonly Loop[]) => {
+		for (const group of loops) log.refresh(group);
+	};
+	let view: ExtensionUIContext | undefined;
+	const liveView = () => {
+		try {
+			return view;
+		} catch {
+			return undefined;
+		}
+	};
+	let seen: boolean | undefined;
+	let probe: ReturnType<typeof setTimeout> | undefined;
+	let unlisten: (() => void) | undefined;
+	const syncAfterInput = () => {
+		probe ??= setTimeout(() => {
+			probe = undefined;
+			const now = loop.folding();
+			const before = seen;
+			seen = now;
+			if (before !== undefined && before !== now) log.redraw();
+		}, 0);
+		return undefined;
+	};
+	if (typeof pi.on !== "function") return loop;
+	pi.on("message_start", (event) => {
+		if (event.message.role === "user") log.refresh(log.breakOff());
+	});
+	pi.on("message_update", (event) => {
+		if (event.message.role === "assistant") redraw(log.calls(event.message));
+	});
+	pi.on("message_end", (event) => {
+		if (event.message.role === "assistant") redraw(log.message(event.message));
+	});
+	pi.on("tool_execution_start", (event) => {
+		if (event.parentToolCallId) return;
+		log.refresh(log.started(event.toolCallId, event.toolName));
+		armTicker(log);
+	});
+	pi.on("tool_execution_end", (event) => {
+		if (event.parentToolCallId) return;
+		log.refresh(log.ended(event.toolCallId, event.isError));
+		if (!log.running()) disarmTicker();
+	});
+	pi.on("agent_end", () => {
+		redraw(log.settle());
+		disarmTicker();
+	});
+	pi.on("session_start", (_event, ctx) => {
+		disarmTicker();
+		view = ctx?.ui;
+		unlisten?.();
+		unlisten = ctx?.ui?.onTerminalInput?.(syncAfterInput);
+		ctx?.ui?.setHiddenThinkingLabel?.("");
+		log.rebuild(ctx?.sessionManager?.getBranch?.() ?? []);
+		seen = loop.folding();
+	});
+	pi.on("session_shutdown", () => disarmTicker());
+	return loop;
+}
+
+export function registerQuiet(pi: Pick<ExtensionAPI, "registerToolRenderer">, tail: Tail, loop: LoopAccess) {
 	pi.registerToolRenderer((toolName, next) => {
 		const base = next();
-		return takesOver(toolName, base) ? createQuietRenderers(toolName, base, tail) : base;
+		const owned = takesOver(toolName, base);
+		loop.log.classify(toolName, owned);
+		return owned ? createQuietRenderers(toolName, base, tail, loop) : base;
 	});
+}
+
+export default async function (pi: ExtensionAPI) {
+	const { truncateToWidth, wrapTextWithAnsi } = await import("@earendil-works/pi-tui");
+	disarmTicker();
+	registerQuiet(pi, { truncateToWidth, wrapTextWithAnsi }, wireLoop(pi));
 }

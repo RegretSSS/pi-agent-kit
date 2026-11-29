@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -77,3 +78,69 @@ def test_nested_call_progress_names_the_latest_call_and_counts_failures():
 
 def test_codemode_failure_drops_the_script_headers():
     assert pure()["failure"] == ["TypeError: rows is not iterable", 'Invalid options: unknown key "foo"', "", ""]
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(name, REPO / "lints" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_loop_passages_are_trimmed_capped_and_typed():
+    assert pure()["loop"]["passage"] == ["先想一步\n再想一步", 4001, ""]
+
+
+def test_loop_overview_counts_thoughts_tools_failures_and_span():
+    loop = pure()["loop"]
+    assert loop["counts"] == [3, 1, True, 62000]
+    assert loop["overview"] == ["▸ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1", "▾ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1"]
+    assert loop["live"] == ["▸ 工具 ×1 · …", "▸ 工具 ×1 · bash 1.5s"]
+
+
+class TestLoopFold:
+    def fold(self, spec: dict) -> dict:
+        if shutil.which("node") is None:
+            pytest.skip("无 node")
+        mod = load("quiet_tui_loop_fold")
+        if mod.pi_package_root() is None:
+            pytest.skip("无已安装的 pi")
+        return mod.drive(spec)
+
+    def test_replay_folds_the_loop_and_unfolds_on_click(self) -> None:
+        assert load("quiet_tui_loop_fold").check(self.fold({})["fold"]) == []
+
+    def test_each_regression_flagged(self, tmp_path) -> None:
+        mod = load("quiet_tui_loop_fold")
+        if shutil.which("node") is None or mod.pi_package_root() is None:
+            pytest.skip("无 node 或无已安装的 pi")
+        source = (REPO / "extensions" / "quiet-tui.ts").read_text()
+
+        def mutated(before: str, after: str) -> str:
+            assert source.count(before) == 1, f"锚点不唯一: {before!r}"
+            return source.replace(before, after)
+
+        head = "\t\trow.act();\n\t\treturn { handled: true };"
+        cases = [
+            ("click-ignored", mutated(head, "\t\treturn { handled: true };"), ["展开后的组首行"]),
+            ("never-closed", mutated("\t\tloop.closed = true;\n\t\tthis.recent = loop;", "\t\tthis.recent = loop;"), ["封口后的概览给总时长"]),
+            ("folds-solo", mutated("return loop.steps.length + countThoughts(loop) >= 2;", "return loop.steps.length + countThoughts(loop) >= 1;"), ["没有思考的单个工具不折叠"]),
+            ("label-kept", mutated('\t\tctx?.ui?.setHiddenThinkingLabel?.("");\n', ""), ["应把隐藏思考的标签设空"]),
+            ("unexecuted-kept", mutated('if (stopReason === "error" || stopReason === "aborted") {', "if (stopReason === null) {"), ["未执行的调用不并进循环"]),
+            ("tail-dropped", mutated("if (last) last.below.push(...pending.map(toPassage));", ""), ["封口后的概览给总时长"]),
+            ("streamed-tail-blind", mutated("this.touch(touched, this.cut() ?? this.recent);", "this.touch(touched, this.cut());"), ["封口后的概览给总时长"]),
+            ("reload-blind", mutated("\t\tthis.messageAt = undefined;\n\t\tfor (const invalidate of waiting) invalidate();", "\t\tthis.messageAt = undefined;"), ["session_start 重建后的概览"]),
+            ("seconds-frozen", mutated("log.lastOwned(log.currentLoop())?.invalidate?.();\n", ""), ["自带渲染器的工具在跑时概览每秒刷新并点名"]),
+        ]
+        sources = {}
+        for name, text, _ in cases:
+            assert text != source, f"变异没有生效: {name}"
+            target = tmp_path / f"{name}.ts"
+            target.write_text(text)
+            sources[name] = str(target)
+        prompt = {name: path for name, path in sources.items() if name != "seconds-frozen"}
+        variants = self.fold({"sources": prompt, "tickWait": 0})["variants"]
+        variants.update(self.fold({"sources": {"seconds-frozen": sources["seconds-frozen"]}})["variants"])
+        for name, _, expected in cases:
+            found = [item for problem in mod.check(variants[name], tickled=name == "seconds-frozen") for item in expected if item in problem]
+            assert sorted(set(found)) == sorted(set(expected)), f"{name}: 应报 {expected},实际 {mod.check(variants[name], tickled=name == 'seconds-frozen')}"

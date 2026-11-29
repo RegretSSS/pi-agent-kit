@@ -12,7 +12,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROVIDER = "quiettuisim"
-COMMAND = "printf 'E2E_MARK\\n'; for i in 1 2 3; do printf 'line %s\\n' $i; done; exit 0"
+COMMANDS = [
+    "printf 'E2E_MARK\\n'; for i in 1 2 3; do printf 'line %s\\n' $i; done; exit 0",
+    "printf 'SECOND_MARK\\n'; exit 3",
+]
+THINKING = "先看上一步的输出,再决定下一步"
 FINAL_TEXT = "QUIET_TUI_PROBE_DONE"
 
 
@@ -52,13 +56,14 @@ class ScriptedModel(BaseHTTPRequestHandler):
         request = json.loads(raw or b"{}")
         with self.server.state_lock:
             self.server.requests.append(request)
-            index = len(self.server.requests)
-        if tool_results(request):
+            step = len(tool_results(request))
+        if step >= len(COMMANDS):
             deltas, finish = [{"role": "assistant", "content": FINAL_TEXT}], "stop"
         else:
             deltas = [
-                {"role": "assistant", "content": "", "tool_calls": [{"index": 0, "id": f"call_{index}", "type": "function", "function": {"name": "bash", "arguments": ""}}]},
-                {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps({"command": COMMAND})}}]},
+                {"role": "assistant", "content": "", "reasoning_content": THINKING},
+                {"tool_calls": [{"index": 0, "id": f"call_{step + 1}", "type": "function", "function": {"name": "bash", "arguments": ""}}]},
+                {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps({"command": COMMANDS[step]})}}]},
             ]
             finish = "tool_calls"
         chunks = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
@@ -94,7 +99,15 @@ def run_session(pi: str, package_root: Path, server: ThreadingHTTPServer, workdi
     return result.stderr
 
 
-def session_output(pi: str, package_root: Path, server: ThreadingHTTPServer, quiet: Path | None) -> list[str]:
+def spoken_context(context: list[dict]) -> list[dict]:
+    return [message for message in context if message.get("role") != "system"]
+
+
+def visible_thoughts(context: list[dict]) -> int:
+    return sum(1 for message in context if message.get("role") == "assistant" and THINKING in str(message.get("reasoning_content")))
+
+
+def session_output(pi: str, package_root: Path, server: ThreadingHTTPServer, quiet: Path | None) -> tuple[list[str], list[dict]]:
     before = len(server.requests)
     with tempfile.TemporaryDirectory(prefix="kit-quiet-tui-") as tmp:
         stderr = run_session(pi, package_root, server, Path(tmp), quiet)
@@ -102,11 +115,11 @@ def session_output(pi: str, package_root: Path, server: ThreadingHTTPServer, qui
     if not requests:
         raise RuntimeError("脚本化会话没有留下请求")
     results = tool_results(requests[-1])
-    if len(results) != 1:
-        raise RuntimeError(f"会话应恰有 1 次工具调用,实际 {len(results)} 次")
+    if len(results) != len(COMMANDS):
+        raise RuntimeError(f"会话应恰有 {len(COMMANDS)} 次工具调用,实际 {len(results)} 次")
     if re.search(r"quiet-tui[^\n]*(error|failed)", stderr, re.IGNORECASE):
         raise RuntimeError(f"quiet-tui 加载报错: {stderr.strip()[-400:]}")
-    return results
+    return results, requests[-1].get("messages") or []
 
 
 def lint(pi: str, package_root: Path) -> list[str]:
@@ -122,10 +135,17 @@ def lint(pi: str, package_root: Path) -> list[str]:
         server.shutdown()
         server.server_close()
     problems = []
-    if quiet != bare:
-        problems.append(f"加载 quiet-tui 后模型可见的工具结果变了: 对照 {bare} | 实测 {quiet}")
-    if "E2E_MARK" not in quiet[0] or "line 3" not in quiet[0]:
-        problems.append(f"工具结果应原样到达模型: {quiet}")
+    bare_results, bare_context = bare
+    quiet_results, quiet_context = quiet
+    if spoken_context(quiet_context) != spoken_context(bare_context):
+        problems.append(f"加载 quiet-tui 后模型可见的上下文变了: 对照 {spoken_context(bare_context)} | 实测 {spoken_context(quiet_context)}")
+    for mark in ("E2E_MARK", "line 3"):
+        if mark not in quiet_results[0]:
+            problems.append(f"工具结果应原样到达模型: {quiet_results}")
+    if "SECOND_MARK" not in quiet_results[1] or "exited with code 3" not in quiet_results[1]:
+        problems.append(f"第二轮的工具结果应原样到达模型: {quiet_results}")
+    if visible_thoughts(quiet_context) != len(COMMANDS):
+        problems.append(f"循环里的思考段应照常进入模型上下文(脚本化模型发了 {len(COMMANDS)} 段): {quiet_context}")
     return problems
 
 
@@ -142,5 +162,5 @@ if __name__ == "__main__":
         sys.exit(1)
     for item in found:
         print(f"quiet_tui_real_session: {item}")
-    print(f"quiet_tui_real_session: ok(有/无 quiet-tui 两个会话,模型可见结果一致)" if not found else "")
+    print(f"quiet_tui_real_session: ok(有/无 quiet-tui 两个会话,思考+工具循环里模型可见结果一致)" if not found else "")
     sys.exit(1 if found else 0)
