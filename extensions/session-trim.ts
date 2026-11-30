@@ -11,15 +11,24 @@ export type TrimEntry = { id: string; parentId: string | null; type: string; cus
 export type TrimInternal = { fileEntries: TrimEntry[]; byId: Map<string, TrimEntry>; flushed: boolean };
 export type TrimSettings = { enabled?: boolean; keepCompactions?: number; minEntries?: number };
 export type TrimPolicy = { enabled: boolean; keepCompactions: number; minEntries: number };
-export type Checkpoint = (path: readonly TrimEntry[], window: readonly TrimEntry[]) => void | Promise<void>;
+export type EntryWriter = (customType: string, data: unknown) => void;
+export type Checkpoint = (append: EntryWriter, path: readonly TrimEntry[], window: readonly TrimEntry[]) => void | Promise<void>;
 export type TrimReport = { dropped: number; kept: number };
-type Host = typeof globalThis & { [TRIM_HOOK]?: Set<Checkpoint> };
+type Host = typeof globalThis & { [TRIM_HOOK]?: Map<string, Checkpoint> };
 type Session = Pick<ExtensionContext, "sessionManager" | "ui">;
 
-const checkpoints = (): Set<Checkpoint> => ((globalThis as Host)[TRIM_HOOK] ??= new Set<Checkpoint>());
+const checkpoints = (): Map<string, Checkpoint> => {
+	const host = globalThis as Host;
+	if (!(host[TRIM_HOOK] instanceof Map)) host[TRIM_HOOK] = new Map<string, Checkpoint>();
+	return host[TRIM_HOOK];
+};
 
-export function beforeSessionTrim(checkpoint: Checkpoint): void {
-	checkpoints().add(checkpoint);
+export function beforeSessionTrim(name: string, checkpoint: Checkpoint): void {
+	checkpoints().set(name, checkpoint);
+}
+
+export function cancelSessionTrim(name: string): void {
+	checkpoints().delete(name);
 }
 
 export function policyOf(settings: TrimSettings | undefined): TrimPolicy {
@@ -78,7 +87,7 @@ export function collect(): void {
 	} catch {}
 }
 
-export async function trimSession(pi: Pick<ExtensionAPI, "getSettings">, ctx: Session): Promise<TrimReport | undefined> {
+export async function trimSession(pi: Pick<ExtensionAPI, "getSettings" | "appendEntry">, ctx: Session): Promise<TrimReport | undefined> {
 	const policy = policyOf((pi.getSettings?.() as { sessionTrim?: TrimSettings } | undefined)?.sessionTrim);
 	if (!policy.enabled) return undefined;
 	const manager = ctx.sessionManager as unknown as TrimInternal | undefined;
@@ -86,10 +95,11 @@ export async function trimSession(pi: Pick<ExtensionAPI, "getSettings">, ctx: Se
 	const path = ctx.sessionManager.getBranch() as readonly TrimEntry[];
 	const anchor = planOf(path, policy);
 	if (anchor === undefined) return undefined;
-	for (const checkpoint of checkpoints()) {
+	for (const [name, checkpoint] of checkpoints()) {
 		try {
-			await checkpoint(path, path.slice(anchor));
-		} catch {
+			await checkpoint((customType, data) => pi.appendEntry(customType, data), path, path.slice(anchor));
+		} catch (error) {
+			ctx.ui?.notify?.(`会话没裁:「${name}」的检查点失败了(${error instanceof Error ? error.message : String(error)}),历史原样留在内存里`, "warning");
 			return undefined;
 		}
 	}

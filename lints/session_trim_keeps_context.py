@@ -62,8 +62,14 @@ def check(real: dict) -> list[str]:
         problems.append(f"链条前面应只剩会话名、最近一次档位与模型变更、子代理记录,然后是窗口: {after['lead']}")
     if after["roots"] != 1 or after["count"] != after["length"]:
         problems.append(f"裁剪后应是一条单一根的链: roots={after['roots']} count={after['count']} length={after['length']}")
-    if trimmed["snapshots"] != 1 or trimmed["calls"] != [[144, 57], [146, 59], [144, 57]]:
-        problems.append(f"裁剪前应先跑完所有检查点(todo 落一份快照;窗口 57 条): snapshots={trimmed['snapshots']} calls={trimmed['calls']}")
+    if trimmed["snapshots"] != 1 or trimmed["calls"] != [[144, 57], [146, 59]]:
+        problems.append(f"每次裁剪前都应先跑完所有检查点(todo 落一份快照;首次窗口 57 条,重开后 59 条): snapshots={trimmed['snapshots']} calls={trimmed['calls']}")
+    replaced = real["replaced"]
+    if replaced.get("report") is None or replaced["snapshots"] != 1 or replaced["stale"] != 0 or replaced["fresh"] != 0:
+        problems.append(f"换过会话后(旧实例的 pi 已失效)仍应裁剪,且只由在岗的 todo 检查点落一份快照: {replaced}")
+    unloaded = real["unloaded"]
+    if unloaded.get("report") is None or unloaded["snapshots"] != 0:
+        problems.append(f"todo 实例退场后不该再调用它的检查点: {unloaded}")
     file, was = trimmed["file"], real["fileBefore"]
     if file["head"] != was["head"] or file["lines"] != was["lines"] + 1:
         problems.append(f"会话文件只许追加一行快照,原有内容一个字节不动: {was} → {file}")
@@ -79,6 +85,8 @@ def check(real: dict) -> list[str]:
     for key, label in (("untouched", "可裁的前缀没超过阈值的小会话"), ("failing", "检查点抛错时"), ("memory", "不落盘的会话"), ("disabled", "设置里关掉时")):
         if "report" in real[key] or not real[key].get("same", True):
             problems.append(f"{label}不该裁: {real[key]}")
+    if not any(note.startswith("会话没裁:「failing」") for note in real["failing"].get("notes", [])):
+        problems.append(f"检查点失败导致没裁时必须出声告警: {real['failing'].get('notes')}")
     return problems
 
 
@@ -97,5 +105,5 @@ if __name__ == "__main__":
         sys.exit(1)
     for item in found:
         print(f"{NAME}: {item}")
-    print(f"{NAME}: ok(真实 SessionManager 上裁剪:模型可见上下文、档位、模型、会话名、标签、todo 状态逐项不变;文件只追加;小会话/检查点失败/不落盘/关闭时不裁)" if not found else "")
+    print(f"{NAME}: ok(真实 SessionManager 上裁剪:模型可见上下文、档位、模型、会话名、标签、todo 状态逐项不变;文件只追加;换过会话后照裁且旧实例不再被调用;小会话/检查点失败/不落盘/关闭时不裁,失败必出声)" if not found else "")
     sys.exit(1 if found else 0)

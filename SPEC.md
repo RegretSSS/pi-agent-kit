@@ -125,8 +125,8 @@
 
 - `session_start` 后把 `sessionManager` 内存里的会话裁到「最近 K 次压缩」(默认 3):窗口从最近第 K 次压缩的首个保留条目起到叶子;窗口外只留会话名、最近一次档位与模型变更、子代理记录,接成一条链;文件不动,只追加
 - 自适应:可裁的前缀不超过 3000 条(`sessionTrim.minEntries`)不裁;没有压缩不裁;`sessionTrim.enabled: false` 关闭;只裁落盘会话
-- 裁前先跑检查点(`globalThis[Symbol.for("pi-agent-kit.session-trim")]`,todo 在这里落快照),任一失败就放弃本次;裁后主动触发一次全量 GC,常驻内存约十几秒后回落
-- 发给模型的消息、档位、模型、会话名、标签必须逐项不变——`lints/session_trim_keeps_context` 与 E2E `lints/session_trim_real_session` 守着
+- 裁前先跑检查点(`globalThis[Symbol.for("pi-agent-kit.session-trim")]`,按名字索引的 Map;检查点只拿 session-trim 用在岗 `pi.appendEntry` 构造的写入函数,todo 在这里落快照,`session_start` 注册、`session_shutdown` 注销),任一失败就放弃本次并告警;换会话、`/reload` 之后照常生效(pi 会重跑扩展工厂并作废旧实例,旧闭包不得留在表里);裁后主动触发一次全量 GC,常驻内存约十几秒后回落
+- 发给模型的消息、档位、模型、会话名、标签必须逐项不变——`lints/session_trim_keeps_context` 与 E2E `lints/session_trim_real_session` 守着;换会话后仍要裁——E2E `lints/session_trim_after_session_switch` 守着
 
 ## 部署（每件完成即部署+实测，独立 commit）
 

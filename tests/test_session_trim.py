@@ -89,14 +89,34 @@ def test_each_regression_flagged(tmp_path) -> None:
         return str(target)
 
     lead_line = "return picked.sort((one, two) => one.index - two.index).map((item) => item.entry);"
+    loud_line = '\t\t\tctx.ui?.notify?.(`会话没裁:「${name}」的检查点失败了(${error instanceof Error ? error.message : String(error)}),历史原样留在内存里`, "warning");\n\t\t\treturn undefined;'
+    shutdown_block = '\tpi.on("session_shutdown", async () => {\n\t\ttrimCheckpoints().delete("todo");\n\t});\n'
+    register_block = (
+        '\tpi.on("session_start", async (_event, ctx) => {\n\t\trebuild(ctx);\n\t\ttrimCheckpoints().set("todo", (append, path, window) => {\n'
+        "\t\t\tconst full = todoCheckpoint(append)(path, window);\n"
+        "\t\t\tif (full) state = full;\n\t\t});\n\t});\n"
+        '\tpi.on("session_tree", async (_event, ctx) => rebuild(ctx));\n'
+    ) + shutdown_block
+    factory_block = (
+        '\ttrimCheckpoints().set("todo", (path, window) => {\n'
+        "\t\tconst full = todoCheckpoint((customType, data) => pi.appendEntry(customType, data))(path, window);\n"
+        "\t\tif (full) state = full;\n\t});\n"
+        '\tpi.on("session_start", async (_event, ctx) => rebuild(ctx));\n'
+        '\tpi.on("session_tree", async (_event, ctx) => rebuild(ctx));\n'
+    )
     cases = [
         ("lead-dropped", mutated(source, (lead_line, "return [];")), {}, [], ["裁剪前后思考档位变了", "链条前面应只剩"]),
         ("window-at-compaction", mutated(source, ('const at = firstKept === undefined ? -1 : path.findIndex((entry) => entry.id === firstKept);', "const at = -1;"), ("return chosen === compactions[compactions.length - 1] ? undefined : chosen;", "return chosen;")), {"sessionTrim": {"keepCompactions": 1, "minEntries": 10}}, [], ["裁剪前后发给模型的消息变了"]),
-        ("checkpoint-skipped", mutated(source, ("\t\t\tawait checkpoint(path, path.slice(anchor));\n", "")), {}, [], ["裁剪前后todo 状态变了"]),
+        ("checkpoint-skipped", mutated(source, ("\t\t\tawait checkpoint((customType, data) => pi.appendEntry(customType, data), path, path.slice(anchor));\n", "")), {}, [], ["裁剪前后todo 状态变了"]),
+        ("checkpoint-writer-dropped", mutated(source, ("await checkpoint((customType, data) => pi.appendEntry(customType, data), path, path.slice(anchor));", "await checkpoint(undefined, path, path.slice(anchor));")), {}, [], ["应把内存里的条目裁到 62 条"]),
         ("graft-dropped", mutated(source, ("\tfor (let index = 1; index < chain.length; index++) chain[index].parentId = chain[index - 1].id;\n\tchain[0].parentId = null;\n", "")), {}, [], ["链条前面应只剩", "裁剪后应是一条单一根的链"]),
         ("flush-blind", mutated(source, (" || manager.flushed !== true", "")), {}, [], ["不落盘的会话不该裁"]),
         ("gate-dropped", mutated(source, (" || anchor - leadOf(path, anchor).length <= policy.minEntries", "")), {}, [], ["可裁的前缀没超过阈值的小会话不该裁"]),
-        ("hook-failure-ignored", mutated(source, ("\t\t} catch {\n\t\t\treturn undefined;\n\t\t}\n", "\t\t} catch {}\n")), {}, [], ["检查点抛错时不该裁"]),
+        ("hook-failure-ignored", mutated(source, (loud_line, "void error;")), {}, [], ["检查点抛错时不该裁"]),
+        ("hook-failure-silent", mutated(source, (loud_line, "\t\t\treturn undefined;")), {}, [], ["检查点失败导致没裁时必须出声告警"]),
+        ("anonymous-registry", source, {}, mutated(todo, ('.set("todo", (append, path, window)', '.set(`todo${Math.random()}`, (append, path, window)')), ["换过会话后(旧实例的 pi 已失效)仍应裁剪", "todo 实例退场后不该再调用它的检查点"]),
+        ("factory-registration", source, {}, mutated(todo, (register_block, factory_block)), ["todo 实例退场后不该再调用它的检查点"]),
+        ("no-cleanup", source, {}, mutated(todo, (shutdown_block, "")), ["todo 实例退场后不该再调用它的检查点"]),
         ("todo-checkpoint-silent", source, {}, mutated(todo, ("\t\tappend(LEGACY_SNAPSHOT_ENTRY, full);\n\t\treturn full;\n", "\t\treturn full;\n")), ["裁剪前后todo 状态变了"]),
     ]
     for name, text, settings, todo_text, expected in cases:

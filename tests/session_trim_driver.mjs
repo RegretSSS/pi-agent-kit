@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_SOURCE = new URL("../extensions/session-trim.ts", import.meta.url).pathname;
-const todoModule = (source) => import(pathToFileURL(source ?? new URL("../extensions/todo.ts", import.meta.url).pathname).href);
+const DEFAULT_TODO = new URL("../extensions/todo.ts", import.meta.url).pathname;
+const TRIM_HOOK = Symbol.for("pi-agent-kit.session-trim");
+const todoModule = (source) => import(pathToFileURL(source ?? DEFAULT_TODO).href);
 const trimModule = (source, tag) => import(`${pathToFileURL(source ?? DEFAULT_SOURCE).href}${tag ? `?variant=${tag}` : ""}`);
 const [scenario] = process.argv.slice(2);
 const spec = scenario === "pure" ? {} : JSON.parse(readFileSync(0, "utf8"));
@@ -97,6 +99,8 @@ async function facts(sm) {
 
 const fileFacts = (file) => ({ bytes: statSync(file).size, head: digest(readFileSync(file).subarray(0, 4096)), lines: readFileSync(file).toString().split("\n").length });
 
+const trim = (mod, sm, ui, settings = { getSettings: () => spec.settings ?? {} }) => mod.trimSession({ getSettings: settings.getSettings, appendEntry: (type, data) => sm.appendCustomEntry(type, data) }, { sessionManager: sm, ui });
+
 async function real(source) {
 	const mod = await trimModule(source);
 	const { SessionManager } = await live();
@@ -111,21 +115,23 @@ async function real(source) {
 	out.before = await facts(sm);
 	const fileBefore = fileFacts(file);
 	let snapshots = 0;
-	mod.beforeSessionTrim(todoCheckpoint((type, data) => {
-		sm.appendCustomEntry(type, data);
-		snapshots++;
-	}));
-	await (await trimModule(undefined, "again")).beforeSessionTrim((path, window) => calls.push([path.length, window.length]));
-	out.trimmed = { report: await mod.trimSession(pi, { sessionManager: sm, ui }), after: await facts(sm), snapshots, calls, notes, file: fileFacts(file) };
+	mod.beforeSessionTrim("todo", (append, path, window) => {
+		todoCheckpoint((type, data) => {
+			append(type, data);
+			snapshots++;
+		})(path, window);
+	});
+	await (await trimModule(undefined, "again")).beforeSessionTrim("spy", (append, path, window) => calls.push([path.length, window.length]));
+	out.trimmed = { report: await trim(mod, sm, ui), after: await facts(sm), snapshots, calls, notes: [...notes], file: fileFacts(file) };
 	sm.appendMessage({ role: "user", content: [{ type: "text", text: "裁剪之后" }], ...stamp() });
 	out.appended = { after: await facts(sm), file: fileFacts(file) };
 	out.forked = await facts(SessionManager.open(sm.createBranchedSession(sm.getLeafId())));
 	const again = SessionManager.open(file);
-	out.reopened = { report: await mod.trimSession(pi, { sessionManager: again, ui }), after: await facts(again), snapshots, notes };
+	out.reopened = { report: await trim(mod, again, ui), after: await facts(again), snapshots, notes: [...notes] };
 	out.fileBefore = fileBefore;
 	const small = await build(join(spec.dir, "small"), { rounds: 4, pad: 8, compactions: 1, keptBack: 1 });
 	const smallBefore = await facts(small);
-	out.untouched = { report: await mod.trimSession(pi, { sessionManager: small, ui }), same: digest(await facts(small)) === digest(smallBefore), length: smallBefore.length };
+	out.untouched = { report: await trim(mod, small, ui), same: digest(await facts(small)) === digest(smallBefore), length: smallBefore.length };
 	const memory = SessionManager.inMemory(spec.dir);
 	memory.appendThinkingLevelChange("high");
 	const say = (n) => memory.appendMessage({ role: "user", content: [{ type: "text", text: `不落盘 ${n}` }], ...stamp() });
@@ -133,18 +139,82 @@ async function real(source) {
 	const kept = memory.getLeafId();
 	for (let n = 14; n < 20; n++) say(n);
 	memory.appendCompaction("不落盘会话的摘要", kept, 1);
-	out.memory = { flushed: memory.flushed, report: await mod.trimSession(pi, { sessionManager: memory, ui }), length: memory.getEntryCount() };
+	out.memory = { flushed: memory.flushed, report: await trim(mod, memory, ui), length: memory.getEntryCount() };
 	const off = await build(join(spec.dir, "off"), spec.build);
 	const offBefore = digest(await facts(off));
-	out.disabled = { report: await mod.trimSession({ getSettings: () => ({ sessionTrim: { enabled: false } }) }, { sessionManager: off, ui }), same: digest(await facts(off)) === offBefore };
+	out.disabled = { report: await trim(mod, off, ui, { getSettings: () => ({ sessionTrim: { enabled: false } }) }), same: digest(await facts(off)) === offBefore };
+	out.replaced = await replaced(mod, pi);
+	out.unloaded = await unloaded(mod, pi);
 	const failing = await build(join(spec.dir, "failing"), spec.build);
 	const failingBefore = digest(await facts(failing));
-	mod.beforeSessionTrim(() => {
+	const failingNotes = [];
+	mod.beforeSessionTrim("failing", () => {
 		throw new Error("checkpoint failed");
 	});
-	out.failing = { report: await mod.trimSession(pi, { sessionManager: failing, ui }), same: digest(await facts(failing)) === failingBefore };
+	out.failing = { report: await trim(mod, failing, { notify: (text) => failingNotes.push(text) }), same: digest(await facts(failing)) === failingBefore, notes: failingNotes };
 	return out;
 }
+
+function mount() {
+	const handlers = {};
+	const state = { calls: 0, expired: false };
+	const pi = {
+		on: (event, handler) => {
+			(handlers[event] ??= []).push(handler);
+		},
+		registerTool: () => {},
+		registerCommand: () => {},
+		appendEntry: () => {
+			state.calls++;
+			if (state.expired) throw new Error("This extension ctx is stale after session replacement or reload.");
+		},
+	};
+	return {
+		pi,
+		state,
+		expire: () => {
+			state.expired = true;
+		},
+		fire: async (event, ctx) => {
+			for (const handler of handlers[event] ?? []) await handler({ type: event }, ctx);
+		},
+	};
+}
+
+async function todoFactory(tag) {
+	const ext = join(spec.dir, "ext");
+	const modules = join(ext, "node_modules");
+	mkdirSync(modules, { recursive: true });
+	const links = [[join(process.env.PI_PACKAGE_ROOT, "node_modules", "typebox"), join(modules, "typebox")], [join(process.env.PI_PACKAGE_ROOT, "node_modules", "@earendil-works"), join(modules, "@earendil-works")]];
+	for (const [target, link] of links) if (!existsSync(link)) symlinkSync(target, link, "dir");
+	const file = join(ext, "todo.ts");
+	if (!existsSync(file)) writeFileSync(file, readFileSync(spec.todo ?? DEFAULT_TODO));
+	return (await import(`${pathToFileURL(file).href}?variant=${tag}`)).default;
+}
+
+const snapshotsOf = (sm) => sm.getBranch().filter((entry) => entry.type === "custom" && entry.customType === "todo-state").length;
+
+async function retired(mod, pi, dir, next) {
+	const session = await build(join(spec.dir, dir), spec.build);
+	const ui = { notify: () => {} };
+	const first = mount();
+	delete globalThis[TRIM_HOOK];
+	await (await todoFactory("first"))(first.pi);
+	await first.fire("session_start", { sessionManager: session, ui });
+	await first.fire("session_shutdown", ui);
+	first.expire();
+	const second = mount();
+	if (next) {
+		await (await todoFactory("second"))(second.pi);
+		await second.fire("session_start", { sessionManager: session, ui });
+	}
+	const before = await facts(session);
+	const report = await trim(mod, session, ui);
+	return { report, snapshots: snapshotsOf(session), stale: first.state.calls, fresh: second.state.calls, kept: report?.kept, length: before.length };
+}
+
+const replaced = (mod, pi) => retired(mod, pi, "replaced", true);
+const unloaded = (mod, pi) => retired(mod, pi, "unloaded", false);
 
 async function fixture() {
 	const { SessionManager } = await live();

@@ -21,11 +21,12 @@ export const TODO_LIST_KEEP = 40;
 export const ROW_CHARS = 120;
 const STATUSES: readonly string[] = ["pending", "in_progress", "done"];
 const TRIM_HOOK = Symbol.for("pi-agent-kit.session-trim");
-type TrimCheckpoints = Set<(path: SessionEntry[], window: SessionEntry[]) => void>;
+type TrimCheckpoints = Map<string, (append: (customType: string, data: TodoState) => void, path: SessionEntry[], window: SessionEntry[]) => void>;
 
 function trimCheckpoints(): TrimCheckpoints {
 	const host = globalThis as typeof globalThis & { [key: symbol]: TrimCheckpoints | undefined };
-	return (host[TRIM_HOOK] ??= new Set());
+	if (!(host[TRIM_HOOK] instanceof Map)) host[TRIM_HOOK] = new Map();
+	return host[TRIM_HOOK];
 }
 
 export function emptyState(): TodoState {
@@ -198,15 +199,19 @@ export default async function (pi: ExtensionAPI) {
 		state = reconstructTodos(ctx.sessionManager.getBranch() as never);
 	};
 
-	trimCheckpoints().add((path, window) => {
-		const full = todoCheckpoint((customType, data) => pi.appendEntry(customType, data))(path, window);
-		if (full) state = full;
-	});
-
 	const summarize = (action: string, error?: string): TodoDetails => detailsOf(state, action, error);
 
-	pi.on("session_start", async (_event, ctx) => rebuild(ctx));
+	pi.on("session_start", async (_event, ctx) => {
+		rebuild(ctx);
+		trimCheckpoints().set("todo", (append, path, window) => {
+			const full = todoCheckpoint(append)(path, window);
+			if (full) state = full;
+		});
+	});
 	pi.on("session_tree", async (_event, ctx) => rebuild(ctx));
+	pi.on("session_shutdown", async () => {
+		trimCheckpoints().delete("todo");
+	});
 
 	pi.registerTool({
 		name: "todo",
