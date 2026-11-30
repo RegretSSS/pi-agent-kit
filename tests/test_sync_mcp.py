@@ -64,3 +64,24 @@ def test_fails_when_source_missing(tmp_path) -> None:
     )
     assert result.returncode == 1
     assert "缺 server" in result.stderr
+
+
+def test_npx_wrapper_runs_the_installed_entry_directly(tmp_path) -> None:
+    pi_mcp = setup(tmp_path, None)
+    package = tmp_path / ".npm" / "_npx" / "abc" / "node_modules" / "zai"
+    (package / "build").mkdir(parents=True)
+    (package / "build" / "index.js").write_text("")
+    (package / "package.json").write_text(json.dumps({"version": "1.0.0", "bin": "./build/index.js"}))
+    out = run(tmp_path)
+    entry = json.loads(pi_mcp.read_text())["mcpServers"]["zai-mcp-server"]
+    assert entry["command"] == "node" and entry["args"] == [str(package / "build" / "index.js")]
+    assert entry["type"] == "stdio" and "rewrote zai-mcp-server" in out
+    run(tmp_path)
+    assert json.loads(pi_mcp.read_text())["mcpServers"]["zai-mcp-server"] == entry
+
+
+def test_unresolvable_wrapper_is_left_alone(tmp_path) -> None:
+    pi_mcp = setup(tmp_path, None)
+    out = run(tmp_path)
+    entry = json.loads(pi_mcp.read_text())["mcpServers"]["zai-mcp-server"]
+    assert entry["command"] == "npx" and entry["args"] == ["-y", "zai"] and "rewrote" not in out

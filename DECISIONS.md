@@ -426,3 +426,11 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D45-5 tasks 迁移**:工厂第一行 `childSessionRoleAtFactory()`,`session_start` 里 `isSubagentSession(ctx, childSessionRole)`:有信号听信号,`undefined` 才退回名字尾巴。顺带修掉反向漏洞:没带 agentId 的子会话(名字无尾巴)以前被当主会话,会去回收共享登记表。
 - **D45-6 守卫**:E2E `lints/subagents_child_session_role_real_session.py`(真 pi + kit 分支头:子会话实例工厂期 true、主会话 false、两处 `session_start` 时都是 false、未装时 undefined;对 697e624 即红);behavioral `factory-two-sessions` 新增两个实例(信号 false + 带尾巴名字 → 当主会话收通知;信号 true + 无尾巴名字 → 当子会话不收)与 `roleClassifier`;pattern `task_notify_scoped_in_subagent_sessions` 加两条并各有变异用例。
 - **D45-7 同一正则的其它使用者**:a2a-inbox 归 node-2,已按契约跟改(de13b94,三态);名字尾巴仍是兜底。
+
+## D46(MCP 的 npx 包装改写成直接入口,2026-11-30,用户「zai的配置可以改」)
+
+- **D46-1 事实**:pi 的内建 MCP 扩展按 AgentSession 各连一套服务端(D45 同日查清),子代理跑完还保留 10 分钟;pi 的 zai 条目是 `sync-mcp.sh` 从 `~/.claude.json` 原样拷来的 `npx -y @z_ai/mcp-server`,每个 pi 进程里这层包装(`npm exec` → `sh -c` → 服务端)自己就占约 50MB PSS,服务端本体约 29MB。
+- **D46-2 决定**:改写放在 `sync-mcp.sh` 里而不是手改 `mcp.json`——手改会在下次同步时被 CC 配置覆盖回去。规则:`npx [-y] <pkg>` 与 `npm exec <pkg>` 两种形态,在 npx 缓存(`NPM_CONFIG_CACHE` 或 `~/.npm`,`_npx/*/node_modules/<pkg>`)里按 `package.json` 的 `bin` 找到入口文件就改写成 `node <入口>`,其余键(env、type)原样;找不到入口原样保留并照旧可同步。
+- **D46-3 验证**:直接用 `node <入口>` 起服务端,带配置里的 env 做 `initialize`、`tools/list`(8 个工具)与一次真实 `analyze_image` 调用,视觉模型正常返回——服务端直连 `api.z.ai`,不经 magpie(pi 给子进程的环境里没有 `Z_AI_BASE_URL` 与代理变量),鉴权与端点都通。
+- **D46-4 代价**:入口指向 npx 缓存目录,缓存被清后 pi 会连不上该服务端(`/mcp` 里显示 failed),重跑 `scripts/sync-mcp.sh` 即恢复;版本钉在缓存里的那一份,要升级先 `npx -y <pkg>@latest` 再同步。Claude Code 自己的那份 `~/.claude.json` 不动。
+- **D46-5 守卫**:`tests/test_sync_mcp.py` 新增两条(缓存里有入口则改写且重跑幂等;没有则原样保留)。

@@ -33,7 +33,7 @@
 ## D4 · MCP 同步（可与 D1/D2 并行）
 
 - 探明 desktop CC 的 MCP 配置实际位置（`~/.claude.json` 的 mcpServers 段或 `~/.claude/settings*.json`），抽取 `chrome-devtools` 与 `zai`（截图/search/fetch，名字以实际为准）两个 server 定义
-- `scripts/sync-mcp.sh`：读 CC 配置 → 幂等并入 pi 的 `~/.pi/agent/mcp.json`（**保留现有 mailbox 条目**）→ 打印结果
+- `scripts/sync-mcp.sh`：读 CC 配置 → 幂等并入 pi 的 `~/.pi/agent/mcp.json`（**保留现有 mailbox 条目**）；`npx`/`npm exec` 包装的 stdio 条目在 npx 缓存里找得到已装入口时改写成 `node <入口>`（每套 MCP 少一层约 50MB 的 npm 包装进程，见 D46；找不到原样保留）→ 打印结果
 - 验收：新 pi 会话中两组 MCP 工具可见，实调一次（截图或 search 任一）
 
 ## D3 · memory 扩展 `extensions/memory.ts`（核心件）
