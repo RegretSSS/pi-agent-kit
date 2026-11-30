@@ -112,6 +112,13 @@
 - 工具渲染器的签名是 `renderCall(args, theme, context)`、`renderResult(result, { expanded, isPartial }, theme, context)`；pi 对渲染器抛错静默回退，签名写错不会报错、只会让自定义渲染失效
 - `StringEnum` 出来的工具入参是 `unknown`，在 execute 开头按类型收窄
 
+## D39 · thinking-effort 扩展 `extensions/thinking-effort.ts`（2026-11-30）
+
+- 挂 `before_provider_request`:anthropic 预算模式下 pi 把 max/xhigh 折成 high,模型自己在 `thinkingLevelMap` 里声明的 effort 值发不出去;这里把它改写成 `thinking: {type: "adaptive", display}` + `output_config: {effort}`(与 Claude Code 同形,magpie 据此判级)
+- 介入条件四条同时成立:模型是 `anthropic-messages` 且给当前档位声明了字符串;当前档位是 `max` 或 `xhigh`;请求体是预算模式且没有 `output_config`;请求的模型是会话当前模型且预算恰好等于 pi 给这一档的预算(默认 16384,认 `thinkingBudgets.high`)
+- 不动的:low/high/off;openai-completions 的模型(本来就把档位原样发成 `reasoning_effort`);内置 Anthropic 模型(元数据没有 `thinkingLevelMap`)
+- 测试面:`lints/thinking_effort_wire.py`(真实 pi 对线,六个情形)、`tests/thinking_effort_driver.mjs` + `tests/test_thinking_effort.py`(纯函数、接线、五条变异)
+
 ## 部署（每件完成即部署+实测，独立 commit）
 
 - desktop：`extensions/*.ts` → `~/.pi/agent/extensions/`；MCP 同步实跑；AGENTS.md 落位

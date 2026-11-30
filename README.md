@@ -12,6 +12,7 @@
 - **context-gauge 自主运行监控**:工具结果按需附加水位+时钟行(15min 时间档/5% 水位档/30% 提示 50% 催压缩/50% 后每工具直报),TUI footer 常显——频控对齐 CC gauge_hook
 - **pi-guard**:每条 bash 命令跑在各自的 cgroup scope 里(slice 聚合内存硬顶、禁 swap),对失控的临时脚本判型——空转热循环即停、附证据并删掉它的输出转存件,无界累积被内核终止时在回执里说明,合法大内存与缓慢增长只标注不动;systemd 不可用时降级为仅观测
 - **quiet-tui**:工具调用折叠成单行(自写;同一实测台 101 行 → 18 行),codemode 也收(脚本首行 + 嵌套调用进度一行),思考+工具循环收成一行概览(`▸ 思考 ×N · 工具 ×M · 时长`),点击展开,展开的思考段点正文行收起,Ctrl+T 显示全部思考时回到单行(D37);鼠标点遍每一行都命中所属行、不抛(D38);Ctrl+O 展开时委托回 pi 原渲染器;只改显示,不改 schema、模型可见结果不变
+- **thinking-effort**:anthropic 预算模式下 pi 把 max/xhigh 折成 high(预算 16384);模型自己声明了这两档的 effort 映射时,改发 `adaptive` + `output_config.effort`(D39;magpie 的 GLM 选 max 就记成 max,不再记成 high)
 - **两个拦截扩展**:`no-long-sleep`——会话内 `sleep` 折算超过 100 秒即拦,指向 `task_create`/定时任务;`no-rogue-background`——`nohup`/`setsid`/`disown`/结尾 `&` 的后台化即拦,不允许后台跑完不通报的任务
 - **后台工具统一(D25)**:task_create + bg_list / bg_status / bg_log / bg_stop / bg_schedule——命令任务、子代理、workflow run、定时任务一套句柄(12 个工具收到 6 个);子代理与 workflow 走 pi-subagents kit 分支的 RPC 通道,不可达时回落本机 journal
 - **AGENTS.md 管理节部署**:CommonMark 围栏感知的节级替换,幂等,节外用户内容原样保留
@@ -51,7 +52,7 @@ git clone https://github.com/RegretSSS/pi-agent-kit ~/.pi-agent-kit
 
 ```
 agents-md/    AGENTS.md 管理节版本化真相
-extensions/   pi 扩展(compact-tool / context-gauge / memory / no-long-sleep / no-rogue-background / pi-guard / quiet-tui / tasks / todo)
+extensions/   pi 扩展(compact-tool / context-gauge / memory / no-long-sleep / no-rogue-background / pi-guard / quiet-tui / tasks / thinking-effort / todo)
 lints/        机械规则(一规则一文件,run-lints.sh 自动发现)
 package.json / tsconfig.json   类型检查(devDependency typescript;lints/extension_types_check.py 对已装 pi 的声明跑 tsc,D30)
 scripts/      run-lints / enable-gate / sync-mcp / sync-subagents-kit,另有一次性的记忆迁移工具
