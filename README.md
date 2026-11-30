@@ -13,7 +13,7 @@
 - **pi-guard**:每条 bash 命令跑在各自的 cgroup scope 里(slice 聚合内存硬顶、禁 swap),对失控的临时脚本判型——空转热循环即停、附证据并删掉它的输出转存件,无界累积被内核终止时在回执里说明,合法大内存与缓慢增长只标注不动;systemd 不可用时降级为仅观测
 - **quiet-tui**:工具调用折叠成单行(自写;同一实测台 101 行 → 18 行),codemode 也收(脚本首行 + 嵌套调用进度一行),思考+工具循环收成一行概览(`▸ 思考 ×N · 工具 ×M · 时长`),点击展开,展开的思考段点正文行收起,Ctrl+T 显示全部思考时回到单行(D37);鼠标点遍每一行都命中所属行、不抛(D38);正文是分界、同一段正文只封口一次,其后的调用并进同一组(D40);概览语言跟用户提问走(中文「思考 ×N · 工具 ×M」/英文 `Thinking ×N · Tools ×M`,`quietTui.language` 可强制,D41);Ctrl+O 展开时委托回 pi 原渲染器;只改显示,不改 schema、模型可见结果不变
 - **thinking-effort**:anthropic 预算模式下 pi 把 max/xhigh 折成 high(预算 16384);模型自己声明了这两档的 effort 映射时,改发 `adaptive` + `output_config.effort`(D39;magpie 的 GLM 选 max 就记成 max,不再记成 high)
-- **session-trim**:pi 把整份会话历史攥在内存里(aicontest 508MB 的会话常驻 1.3GB,上下文其实只有压缩后的 0.5MB);加载完就把内存里的条目裁到最近 3 次压缩,窗口外的条目只留骨架,正文在首次访问时从会话文件读回——底栏统计、`/tree`、`/fork` 仍是全量;文件不动,裁后主动触发 GC(实测 141MB 的会话 272MB → 149MB,整份读一遍后自动回落)(D42、D44)
+- **session-trim**:pi 把整份会话历史攥在内存里(aicontest 508MB 的会话常驻 1.3GB,上下文其实只有压缩后的 0.5MB);加载完、每次压缩与导航后就把内存里的条目裁到最近 3 次压缩,窗口外的条目只留骨架,正文在首次访问时从会话文件读回——底栏统计、`/tree`、`/fork` 仍是全量;文件不动,裁后主动触发 GC(实测 141MB 的会话 272MB → 149MB,整份读一遍后自动回落)(D42、D44)
 - **两个拦截扩展**:`no-long-sleep`——会话内 `sleep` 折算超过 100 秒即拦,指向 `task_create`/定时任务;`no-rogue-background`——`nohup`/`setsid`/`disown`/结尾 `&` 的后台化即拦,不允许后台跑完不通报的任务
 - **后台工具统一(D25)**:task_create + bg_list / bg_status / bg_log / bg_stop / bg_schedule——命令任务、子代理、workflow run、定时任务一套句柄(12 个工具收到 6 个);子代理与 workflow 走 pi-subagents kit 分支的 RPC 通道,不可达时回落本机 journal
 - **AGENTS.md 管理节部署**:CommonMark 围栏感知的节级替换,幂等,节外用户内容原样保留

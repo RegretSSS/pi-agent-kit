@@ -182,7 +182,7 @@ def lint() -> list[str]:
             with session.open("rb") as handle:
                 head = hashlib.sha256(handle.read(size)).hexdigest()
             ScriptedModel.script = deque([("text", "先起个头")])
-            rpc = Rpc(e2e, work / "run", port, cwd, {"sessionTrim": {"minEntries": 10}})
+            rpc = Rpc(e2e, work / "run", port, cwd, {"sessionTrim": {"minEntries": 10}, "compaction": {"keepRecentTokens": 50}})
             try:
                 first = rpc.call("1", {"type": "prompt", "message": "开始"}, 2)
                 ScriptedModel.script = deque([("tool", "todo", {"action": "list"}), ("text", "好了")])
@@ -193,6 +193,11 @@ def lint() -> list[str]:
                 want = totals(session.read_bytes())
                 entries = rpc.call("5", {"type": "get_entries"}, 1)
                 made["rows"] = sum(1 for line in session.read_bytes().split(b"\n") if line.strip()) - 1
+                trimmed_before = rpc.counted(TRIMMED)
+                ScriptedModel.script = deque([("text", "压缩之后的摘要")])
+                compacted = rpc.call("6", {"type": "compact"}, 4)
+                stats_after = rpc.call("7", {"type": "get_session_stats"}, 0)
+                want_after = totals(session.read_bytes())
                 alive = rpc.proc.poll() is None
                 trimmed, errors = rpc.counted(TRIMMED), rpc.errors[-5:]
             finally:
@@ -207,8 +212,8 @@ def lint() -> list[str]:
         problems.append(f"RPC 的首次提问或换会话没成功: first={first} switched={switched}")
     if not alive:
         problems.append(f"换到大会话后 pi 进程没了: {errors}")
-    if trimmed == 0:
-        problems.append(f"换到大会话后应出现「{TRIMMED}」: {trimmed} 条")
+    if trimmed_before == 0:
+        problems.append(f"换到大会话后应出现「{TRIMMED}」: {trimmed_before} 条")
     if ITEM not in (listed or ""):
         problems.append(f"换会话并裁剪后 todo 清单丢了窗口之前加的条目: {listed!r}")
     tail = grown[size:]
@@ -220,6 +225,11 @@ def lint() -> list[str]:
     early = [entry for entry in rows if entry.get("type") == "message" and (entry.get("message") or {}).get("role") == "user" and "开始" in json.dumps((entry.get("message") or {}).get("content"), ensure_ascii=False)]
     if not early or len(rows) != made["rows"]:
         problems.append(f"裁剪后 get_entries 里窗口之前的条目应原样读回(第一条提问「开始」在,条数与文件一致): 早条目 {len(early)} 条,共 {len(rows)} 条,文件里 {made['rows']} 条")
+    if not compacted or not compacted.get("success"):
+        problems.append(f"RPC 的 compact 没成功: {compacted}")
+    if trimmed <= trimmed_before:
+        problems.append(f"压缩之后应再裁一次(「{TRIMMED}」从 {trimmed_before} 条变多): {trimmed} 条")
+    problems += same_stats(stats_after, want_after)
     return problems
 
 
@@ -235,5 +245,5 @@ if __name__ == "__main__":
         sys.exit(1)
     for item in found:
         print(f"{NAME}: {item}")
-    print(f"{NAME}: ok(真实 pi 换到大会话后照样裁剪:todo 清单完整,get_session_stats 仍是全会话累计,get_entries 能原样读回窗口之前的条目)" if not found else "")
+    print(f"{NAME}: ok(真实 pi 换到大会话后照样裁剪:todo 清单完整,get_session_stats 仍是全会话累计,get_entries 能原样读回窗口之前的条目,/compact 之后再裁一次)" if not found else "")
     sys.exit(1 if found else 0)

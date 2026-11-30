@@ -8,7 +8,7 @@ REPO = Path(__file__).resolve().parent.parent
 TRIMMED = "会话历史已裁剪:共 209 条,窗口外 205 条只留骨架(留最近 3 次压缩;文件没动)"
 LOST = "会话历史里有条目(「u1」)的正文从会话文件里读不回来,它只剩骨架"
 WIRING = {
-    "steps": [["session_start", 0], ["shutdown"], ["start-after-shutdown"]],
+    "steps": [["session_start", 0], ["compact-retry"], ["compact", 0], ["tree", 0], ["shutdown"], ["start-after-shutdown"]],
     "firstNotes": [TRIMMED],
     "coldAfterStart": True,
     "stormText": "第 197 条",
@@ -115,6 +115,9 @@ def test_each_regression_flagged(tmp_path) -> None:
         assert sorted(set(found)) == sorted(set(expected)), f"{name}: 应报 {expected},实际 {problems}"
 
     wiring_cases = [
+        ("compact-deaf", mutated(source, ('\tpi.on("session_compact", (event, ctx) => {\n\t\tif (!event.willRetry) later(ctx);\n\t});\n', "")), ["steps"]),
+        ("retry-blind", mutated(source, ("if (!event.willRetry) later(ctx);", "later(ctx);")), ["steps"]),
+        ("tree-deaf", mutated(source, ('\tpi.on("session_tree", (_event, ctx) => later(ctx));\n', "")), ["steps"]),
         ("rearm-deaf", mutated(source, ("\tif (store.thawed >= RESTLESS) store.hooks?.rearm();\n", "")), ["pendingAfterStorm", "settledCold"]),
         ("shutdown-deaf", mutated(source, ("\t\tlive = false;\n\t\tclearTimeout(timer);\n", "\t\tclearTimeout(timer);\n")), ["steps"]),
     ]

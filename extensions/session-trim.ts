@@ -345,6 +345,10 @@ export default function (pi: ExtensionAPI) {
 		schedule(0);
 	};
 	pi.on("session_start", (_event, ctx) => later(ctx));
+	pi.on("session_compact", (event, ctx) => {
+		if (!event.willRetry) later(ctx);
+	});
+	pi.on("session_tree", (_event, ctx) => later(ctx));
 	pi.on("session_shutdown", () => {
 		live = false;
 		clearTimeout(timer);

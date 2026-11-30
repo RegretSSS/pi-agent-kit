@@ -114,6 +114,11 @@ async function wiring(mod, dir) {
 		run();
 		const firstNotes = [...notes];
 		const coldAfterStart = coldNow(manager.fileEntries[1]);
+		steps.push(["compact-retry", ...(await fire("session_compact", { willRetry: true }))]);
+		steps.push(["compact", ...(await fire("session_compact", { willRetry: false }))]);
+		run();
+		steps.push(["tree", ...(await fire("session_tree"))]);
+		run();
 		manager.fileEntries.slice(1, 201).forEach((entry) => JSON.stringify(entry));
 		const stormText = manager.fileEntries[200].message.content[0].text;
 		const longOnes = [manager.fileEntries[1].message.content[0].text.length, manager.fileEntries[2].data.blob.length];
