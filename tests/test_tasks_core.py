@@ -179,8 +179,8 @@ def test_factory_notify_scoped_to_creating_session_not_subagent(tmp_path) -> Non
     assert out["recordedExitCode"] == 7
     assert len(out["parentSent"]) == 1 and out["parentOwnedId"] in out["parentSent"][0] and "code=7" in out["parentSent"][0]
     assert out["childSent"] == []
-    assert out["promotedSent"] and out["parentOwnedId"] in out["promotedSent"][0]
     assert out["liveChildSent"] == []
+    assert out["stale"] == {"parent": "exited", "child": "running", "promoted": "exited", "liveChild": "running"}
     assert out["roleClassifier"] == [True, False, True, False]
     assert len(out["childOwnSent"]) == 1 and "code=9" in out["childOwnSent"][0]
     assert out["classifier"] == [True, True, False, False, False, False, False]

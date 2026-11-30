@@ -28,10 +28,11 @@ const ROLE: unique symbol = Symbol.for("pi-subagents.in-child-session");
 type Holder = typeof globalThis & { [ROLE]?: () => boolean };
 const role = (globalThis as Holder)[ROLE];
 const read = () => (typeof role === "function" ? role() : undefined);
+const topLevel = read();
 export default function (pi: ExtensionAPI) {
 \tconst factory = read();
 \tpi.on("session_start", (_event, ctx) => {
-\t\tappendFileSync(process.env.CHILD_ROLE_LOG ?? "", JSON.stringify({ factory, start: read(), name: ctx.sessionManager.getSessionName?.() ?? "" }) + "\\n");
+\t\tappendFileSync(process.env.CHILD_ROLE_LOG ?? "", JSON.stringify({ factory, topLevel, start: read(), name: ctx.sessionManager.getSessionName?.() ?? "" }) + "\\n");
 \t});
 }
 """
@@ -135,7 +136,7 @@ def problems_for(label: str, records: list[dict], stderr: str) -> list[str]:
     return []
 
 
-def lint(pi: str, subagents: Path) -> list[str]:
+def lint(pi: str, subagents: Path) -> tuple[list[str], list[tuple]]:
     problems = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel)
     server.requests = []
@@ -166,7 +167,10 @@ def lint(pi: str, subagents: Path) -> list[str]:
         problems.append(f"不带 pi-subagents: 扩展报错: {stderr_without.strip()[-400:]}")
     elif len(without) != 1 or without[0].get("factory") is not None or without[0].get("start") is not None:
         problems.append(f"没装 pi-subagents 时信号应是 undefined(没有 pi-subagents 就没有子会话),实际 {json.dumps(without, ensure_ascii=False)[:300]}")
-    return problems
+    children = [record for record in with_subagents if TAIL.search(record["name"])]
+    if children and children[0].get("topLevel") is True:
+        problems.append(f"模块顶层竟读到了 true——pi 不再按路径跨会话记忆扩展模块了,契约说明里「顶层读的是主会话加载那一刻的值」要改: {json.dumps(children[0], ensure_ascii=False)[:200]}")
+    return problems, [(record["name"][:12], record.get("factory"), record.get("topLevel")) for record in with_subagents]
 
 
 if __name__ == "__main__":
@@ -179,8 +183,9 @@ if __name__ == "__main__":
     if package_root is None or entry is None:
         print(f"{NAME}: skip(找不到 pi 包根目录或 pi-subagents)")
         sys.exit(0)
+    readings = []
     try:
-        found = lint(pi, entry)
+        found, readings = lint(pi, entry)
     except (RuntimeError, json.JSONDecodeError, KeyError, OSError, subprocess.TimeoutExpired) as error:
         print(f"{NAME}: E2E 执行失败: {error}")
         sys.exit(1)
@@ -189,5 +194,5 @@ if __name__ == "__main__":
             shutil.rmtree(scratch, ignore_errors=True)
     for item in found:
         print(f"{NAME}: {item}")
-    print(f"{NAME}: ok(被测源 {source};子会话工厂期 true、主会话 false、session_start 时已离开子上下文、未装时 undefined)" if not found else "")
+    print(f"{NAME}: ok(被测源 {source};子会话工厂期 true、主会话 false、session_start 时已离开子上下文、未装时 undefined;各实例工厂期/模块顶层读数 {readings})" if not found else "")
     sys.exit(1 if found else 0)

@@ -302,10 +302,33 @@ switch (scenario) {
 		const { isSubagentSessionName } = await import("../extensions/tasks.ts");
 		const { mkdirSync } = await import("node:fs");
 		mkdirSync(root, { recursive: true });
+		const { spawnSync } = await import("node:child_process");
+		const deadPid = spawnSync("true").pid;
+		const live = new TaskRegistry();
+		await live.ensureLoaded();
+		const plantStale = async () => {
+			const id = await live.nextId();
+			await live.recordCreate(id, "true", root, "stale", deadPid);
+			return id;
+		};
+		const stateOf = async (id) => {
+			const viewer = new TaskRegistry();
+			await viewer.ensureLoaded();
+			return viewer.get(id)?.state;
+		};
+		out.stale = {};
+		const before = await plantStale();
 		const parent = await bootFactory();
+		out.stale.parent = await stateOf(before);
+		const beforeChild = await plantStale();
 		const child = await bootFactory({ sessionName: "general-purpose#1a2b3c4d" });
+		out.stale.child = await stateOf(beforeChild);
+		const beforePromoted = await plantStale();
 		const promoted = await bootFactory({ sessionName: "general-purpose#5fc99cfb", role: false });
+		out.stale.promoted = await stateOf(beforePromoted);
+		const beforeLive = await plantStale();
 		const liveChild = await bootFactory({ sessionName: "main session", role: true });
+		out.stale.liveChild = await stateOf(beforeLive);
 		const parentOwned = await parent.tools.task_create.execute("p1", { cmd: "sleep 1; exit 7", name: "parent-owned" }, undefined, undefined, parent.ctx);
 		await settle(4500);
 		const viewer = new TaskRegistry();
