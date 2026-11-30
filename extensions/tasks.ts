@@ -232,6 +232,18 @@ export function isSubagentSessionName(name: string | undefined): boolean {
 	return SUBAGENT_SESSION_NAME.test(name ?? "");
 }
 
+const CHILD_SESSION_ROLE: unique symbol = Symbol.for("pi-subagents.in-child-session");
+type RoleHolder = typeof globalThis & { [CHILD_SESSION_ROLE]?: () => boolean };
+
+export function childSessionRoleAtFactory(): boolean | undefined {
+	const role = (globalThis as RoleHolder)[CHILD_SESSION_ROLE];
+	return typeof role === "function" ? role() : undefined;
+}
+
+export function isSubagentSession(ctx: { sessionManager?: { getSessionName?(): string | undefined } }, childSessionRole: boolean | undefined): boolean {
+	return childSessionRole === undefined ? isSubagentSessionName(ctx.sessionManager?.getSessionName?.()) : childSessionRole;
+}
+
 export function journalEventPlausible(event: TaskEvent): boolean {
 	if (event.kind === "created") {
 		const record = event.record;
@@ -765,6 +777,7 @@ export function workflowStatusLines(detail: WorkflowStatusDetail): string[] {
 }
 
 export default async function (pi: ExtensionAPI) {
+	const childSessionRole = childSessionRoleAtFactory();
 	const { Type } = await import("typebox");
 	const registry = new TaskRegistry();
 	const children = new Map<string, ChildEntry>();
@@ -1403,7 +1416,7 @@ async function journalFallbackStatus(key: string, ctx: SessionContext, lines: nu
 
 	pi.on("session_start", async (_event, ctx) => {
 		sessionIdle = () => ctx.isIdle();
-		subagentSession = isSubagentSessionName(ctx.sessionManager?.getSessionName?.());
+		subagentSession = isSubagentSession(ctx, childSessionRole);
 		await registry.ensureLoaded();
 		if (!subagentSession) {
 			await registry.reapDeadPids(new Set(children.keys()));

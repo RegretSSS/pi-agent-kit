@@ -31,7 +31,16 @@ async function bootFactory(options = {}) {
 		},
 		events: { on: () => () => {}, emit: () => {} },
 	};
-	await factory(pi);
+	const roleKey = Symbol.for("pi-subagents.in-child-session");
+	const hadRole = roleKey in globalThis;
+	const priorRole = globalThis[roleKey];
+	if (options.role !== undefined) globalThis[roleKey] = () => options.role;
+	try {
+		await factory(pi);
+	} finally {
+		if (hadRole) globalThis[roleKey] = priorRole;
+		else delete globalThis[roleKey];
+	}
 	const idle = { value: options.startIdle ?? true };
 	const ctx = {
 		cwd: root,
@@ -295,12 +304,16 @@ switch (scenario) {
 		mkdirSync(root, { recursive: true });
 		const parent = await bootFactory();
 		const child = await bootFactory({ sessionName: "general-purpose#1a2b3c4d" });
+		const promoted = await bootFactory({ sessionName: "general-purpose#5fc99cfb", role: false });
+		const liveChild = await bootFactory({ sessionName: "main session", role: true });
 		const parentOwned = await parent.tools.task_create.execute("p1", { cmd: "sleep 1; exit 7", name: "parent-owned" }, undefined, undefined, parent.ctx);
 		await settle(4500);
 		const viewer = new TaskRegistry();
 		await viewer.ensureLoaded();
 		out.parentOwnedId = parentOwned.details.id;
 		out.parentSent = parent.sent.filter((text) => text.includes(parentOwned.details.id));
+		out.promotedSent = promoted.sent.filter((text) => text.includes(parentOwned.details.id));
+		out.liveChildSent = liveChild.sent.filter((text) => text.includes(parentOwned.details.id));
 		out.childSent = child.sent.slice();
 		out.recordedExitCode = viewer.get(parentOwned.details.id).exitCode;
 		const childList = await child.tools.bg_list.execute("c0", { kind: "task" }, undefined, undefined, child.ctx);
@@ -310,8 +323,13 @@ switch (scenario) {
 		await settle(3500);
 		out.childOwnSent = child.sent.filter((text) => text.includes(childOwned.details.id));
 		out.classifier = ["general-purpose#1a2b3c4d", "Explore#0f9e8d7c", "main session", "report#1234567", "report#123456789", "report#zzzzzzzz", undefined].map((name) => isSubagentSessionName(name));
+		const { isSubagentSession: classify } = await import("../extensions/tasks.ts");
+		const named = (name) => ({ sessionManager: { getSessionName: () => name } });
+		out.roleClassifier = [classify(named("main session"), true), classify(named("general-purpose#1a2b3c4d"), false), classify(named("general-purpose#1a2b3c4d"), undefined), classify(named("main session"), undefined)];
 		await parent.handlers["session_shutdown"]?.();
 		await child.handlers["session_shutdown"]?.();
+		await promoted.handlers["session_shutdown"]?.();
+		await liveChild.handlers["session_shutdown"]?.();
 		break;
 	}
 	case "factory-bg-flow": {

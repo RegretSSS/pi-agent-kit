@@ -1,5 +1,6 @@
 import json
 import os
+import importlib.util
 import subprocess
 from pathlib import Path
 
@@ -178,8 +179,27 @@ def test_factory_notify_scoped_to_creating_session_not_subagent(tmp_path) -> Non
     assert out["recordedExitCode"] == 7
     assert len(out["parentSent"]) == 1 and out["parentOwnedId"] in out["parentSent"][0] and "code=7" in out["parentSent"][0]
     assert out["childSent"] == []
+    assert out["promotedSent"] and out["parentOwnedId"] in out["promotedSent"][0]
+    assert out["liveChildSent"] == []
+    assert out["roleClassifier"] == [True, False, True, False]
     assert len(out["childOwnSent"]) == 1 and "code=9" in out["childOwnSent"][0]
     assert out["classifier"] == [True, True, False, False, False, False, False]
+
+
+def test_child_session_role_lint_flags_name_only_and_late_read() -> None:
+    spec = importlib.util.spec_from_file_location("task_notify_scoped_in_subagent_sessions", REPO / "lints" / "task_notify_scoped_in_subagent_sessions.py")
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    source = (REPO / "extensions" / "tasks.ts").read_text()
+    assert lint.violations(source) == []
+    live = "subagentSession = isSubagentSession(ctx, childSessionRole);"
+    name_only = "subagentSession = isSubagentSessionName(ctx.sessionManager?.getSessionName?.());"
+    late = "export default async function (pi: ExtensionAPI) {\n\tconst childSessionRole = childSessionRoleAtFactory();\n"
+    assert source.count(live) == 1 and source.count(late) == 1
+    flagged = lint.violations(source.replace(live, name_only))
+    assert flagged and any("会把被提干的会话当成子代理" in text for text in flagged), flagged
+    flagged = lint.violations(source.replace(late, "export default async function (pi: ExtensionAPI) {\n"))
+    assert flagged and any("任何 await 之前" in text for text in flagged), flagged
 
 
 def test_factory_bg_task_flow(tmp_path) -> None:
