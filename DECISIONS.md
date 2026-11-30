@@ -434,3 +434,4 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D46-3 验证**:直接用 `node <入口>` 起服务端,带配置里的 env 做 `initialize`、`tools/list`(8 个工具)与一次真实 `analyze_image` 调用,视觉模型正常返回——服务端直连 `api.z.ai`,不经 magpie(pi 给子进程的环境里没有 `Z_AI_BASE_URL` 与代理变量),鉴权与端点都通。
 - **D46-4 代价**:入口指向 npx 缓存目录,缓存被清后 pi 会连不上该服务端(`/mcp` 里显示 failed),重跑 `scripts/sync-mcp.sh` 即恢复;版本钉在缓存里的那一份,要升级先 `npx -y <pkg>@latest` 再同步。Claude Code 自己的那份 `~/.claude.json` 不动。
 - **D46-5 守卫**:`tests/test_sync_mcp.py` 新增两条(缓存里有入口则改写且重跑幂等;没有则原样保留)。
+- **D46-6 真实实例实测与口径(2026-11-30 20:40)**:两个 pi 实例 `/reload` 后名下 npm 包装 0 个,zai 为 node 直起(RSS 73–97MB、PSS 27–45MB),`analyze_image` 两次成功;一套子进程从约 141MB PSS 降到约 91–110MB(mailbox 64 + zai 27–45)。包装层的节省按冷热分:热态 40–50MB 在 RAM;长期空闲后它不是自己回落而是被内核换出(跑了 4 小时的 npm 包装 RSS 4.4MB、VmSwap 37MB,其下服务端 VmSwap 22MB),所以冷态省的是约 37MB swap 而不是 RAM。查包装进程别用 `pgrep -f 'npm exec @z_ai'`(npm 改写了自己的进程标题,匹配不到),用 `pgrep -f '@z_ai/mcp-serve[r]'` 再按父进程名区分 pi 与 Claude Code。
