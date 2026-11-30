@@ -318,6 +318,12 @@ class TestGithooksSkipIsLoud:
         mod = load("githooks_skip_is_loud")
         assert mod.lint(tmp_path / "nope") == []
 
+    def test_outer_git_environment_does_not_leak(self, tmp_path, monkeypatch) -> None:
+        mod = self.deployed()
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='/nowhere'")
+        monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+        assert mod.lint(mod.HOOKS_DIR, only=["failing_tests_block"]) == []
+
     def test_each_regression_flagged(self, tmp_path) -> None:
         mod = self.deployed()
         pre = (mod.HOOKS_DIR / "pre-commit").read_text()

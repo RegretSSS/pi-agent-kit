@@ -23,8 +23,11 @@ def tail(output: str) -> str:
     return " ".join(output[-300:].split())
 
 
+OUTER_GIT = ("GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
+
+
 def untouched(environment: dict[str, str]) -> dict[str, str]:
-    return {key: value for key, value in environment.items() if key != DECLARATION}
+    return {key: value for key, value in environment.items() if key != DECLARATION and key not in OUTER_GIT}
 
 
 def git(cwd: Path, *args: str, stdin: str | None = None, check: bool = True, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
