@@ -21,8 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "quiet_tui_fullscreen_session"
 PROVIDER = "quiettuifull"
 COMMANDS = ["printf 'OUT_ONE\\n'; exit 0", "printf 'OUT_TWO\\n'; exit 3"]
-THINKING = ["先看第一段输出", "上一条失败了,换个办法", "信息够了,可以回答"]
 FINAL = "QUIET_TUI_FULLSCREEN_DONE"
+PASSAGE_HEAD = "先看第一段输出"
+PASSAGE_BODY = "看完输出再决定下一步"
+THINKING = [f"{PASSAGE_HEAD}\n\n{PASSAGE_BODY}", "上一条失败了,换个办法", "信息够了,可以回答"]
 COLUMNS, LINES = 150, 45
 VISIBLE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2A-Z]")
 
@@ -172,9 +174,25 @@ def fullscreen_session(pi: str, server: ThreadingHTTPServer, work: Path, package
         if opened_row is None:
             problems.append("逐行注入鼠标点击后循环都没有展开")
             return problems
-        for needle in (THINKING[0], "OUT_ONE", "$ printf"):
+        for needle in (PASSAGE_HEAD, "OUT_ONE", "$ printf"):
             if needle not in terminal.text():
                 problems.append(f"展开后应出现 {needle!r}")
+        before = len(terminal.text())
+        terminal.click(opened_row + 1)
+        time.sleep(0.5)
+        if PASSAGE_BODY not in terminal.text()[before:]:
+            problems.append("点击概览下面一行的思考段标题应把它展开")
+        before = len(terminal.text())
+        terminal.click(opened_row + 3)
+        time.sleep(0.5)
+        if process.poll() is not None:
+            problems.append(f"点击已展开段落后的那一行,pi 进程退出了(exit {process.returncode})——行号被当成计划行号,越界取到空值")
+            return problems
+        before = len(terminal.text())
+        terminal.click(opened_row + 2)
+        time.sleep(0.5)
+        if f"▸ {PASSAGE_HEAD}" not in terminal.text()[before:]:
+            problems.append("点击已展开段落的正文行应收起该段,不能落回 pi 的单工具翻转")
         before = len(terminal.text())
         terminal.click(opened_row)
         time.sleep(0.5)

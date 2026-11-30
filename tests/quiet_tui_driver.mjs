@@ -105,8 +105,8 @@ function exportPage(kit, scene, resolver) {
 const failureText = (error, calls = "read (ok)") => `Script failed\nWall time 3.2 seconds\nOutput:\nScript error:\n${error}\n\nTool calls made before the failure (they are not undone): ${calls}`;
 const failure = (content) => ({ content: [{ type: "text", text: content }] });
 
-async function pure() {
-	const quiet = await loadQuiet();
+async function pure(source) {
+	const quiet = await loadQuiet(source, "pure");
 	return {
 		sanitize: [quiet.sanitizeInline("a\x1b]0;pwn\x07b\nc\r\td\x1b[31me\x1b[0mf\x00g"), quiet.sanitizeInline("  x   y ")],
 		compact: [quiet.compactArgs({ cmd: "sleep 4; echo X", name: "bg-e2e" }), quiet.compactArgs({ nested: { a: 1 }, list: [1, 2], skip: undefined, nil: null, long: "x".repeat(80) }), quiet.compactArgs("scalar"), quiet.compactArgs([1, "a b"])],
@@ -146,6 +146,42 @@ async function pure() {
 		mcp: quiet.mcpLabel("mcp__docs__search"),
 		path: quiet.shortenPath(`${process.env.HOME}/x/y`),
 	};
+}
+
+function mousePure(quiet) {
+	const tail = { truncateToWidth: (text) => text, wrapTextWithAnsi: (line) => [line] };
+	const hit = [];
+	const row = new quiet.RenderedRow(tail);
+	const passage = { text: "第一行正文\n第二行正文", head: "段落标题" };
+	const build = (open) => {
+		const passageRow = { para: passage, open, act: () => { passageRow.open = !passageRow.open; hit.push("para"); }, tint: (text) => text };
+		row.setRows(["纯文本行", { text: "可点的行", act: () => hit.push("text") }, passageRow], 0);
+	};
+	const press = (y, button = "left", type = "click") => row.handleMouse({ type, button, x: 1, y, width: 60, height: 8, shift: false, alt: false, ctrl: false });
+	const sweep = () => {
+		const height = row.render(60).length;
+		const handled = [];
+		let threw = null;
+		for (let y = -3; y <= height + 40; y++) {
+			try {
+				if (press(y)?.handled) handled.push(y);
+			} catch (error) {
+				threw = String(error);
+			}
+		}
+		return { height, handled, threw };
+	};
+	build(true);
+	const open = sweep();
+	build(true);
+	row.render(60);
+	const bodyHandled = press(3)?.handled ?? null;
+	row.invalidate();
+	const shut = sweep();
+	const others = [press(1, "right"), press(1, "left", "scroll"), press(1, "middle")].map((result) => result?.handled ?? null);
+	row.setRows(["换了内容还没渲染"], 0);
+	const stale = press(0)?.handled ?? null;
+	return { open, bodyHandled, shut, hit, others, stale };
 }
 
 const call = (id, name, args) => ({ type: "toolCall", id, name, arguments: args });
@@ -238,7 +274,24 @@ function harness(quiet, kit, shell, clock) {
 	const done = (id, isError = false) => emit("tool_execution_end", { toolCallId: id, toolName: "x", result: { content: [] }, isError });
 	const settle = () => emit("agent_end", {});
 	const both = (one, two) => ({ one: one.snapshot(), two: two.snapshot() });
-	return { emit, row, stream, finish, ask, begin, done, settle, both };
+	const sweep = (...handles) => {
+		let clicks = 0;
+		let threw = null;
+		for (const handle of handles) {
+			for (let round = 0; round < 3; round++) {
+				for (let y = -2; y <= 60; y++) {
+					try {
+						handle.click(y);
+						clicks++;
+					} catch (error) {
+						threw = String(error?.stack ?? error).slice(0, 300);
+					}
+				}
+			}
+		}
+		return { clicks, threw };
+	};
+	return { emit, row, stream, finish, ask, begin, done, settle, both, sweep };
 }
 
 async function fold(quiet, kit, spec) {
@@ -274,14 +327,24 @@ async function fold(quiet, kit, spec) {
 	h.done("t2", true);
 	T2.finish("cat: /none: No such file or directory\nExit code: 1", true);
 	out.failed = T2.snapshot();
-	const third = [thinking("答案前的最后一段思考"), said("这就是答案")];
+	const third = [thinking("答案前的最后一段思考\n\n还要再想一句"), said("这就是答案")];
 	h.stream(third);
 	const thirdMessage = h.finish(third);
 	out.closed = h.both(T1, T2);
 	out.overviewClickHandled = T2.click(1);
 	out.opened = h.both(T1, T2);
+	out.tailHeadHandled = T2.click(4);
+	out.tailOpen = T2.snapshot();
+	out.tailBodyHandled = T2.click(5) ?? null;
+	out.tailShut = T2.snapshot();
 	out.passageClickHandled = T1.click(2);
 	out.passageOpen = T1.snapshot();
+	out.bodyClickHandled = T1.click(3);
+	out.bodyShut = T1.snapshot();
+	T1.click(2);
+	out.callAfterPassageHandled = T1.click(4) ?? null;
+	out.callAfterPassageExpanded = T1.snapshot();
+	T1.expand(false);
 	T1.click(2);
 	out.passageShut = T1.snapshot();
 	out.headClickHandled = T1.click(1);
@@ -368,6 +431,7 @@ async function fold(quiet, kit, spec) {
 	out.longShut = T10.snapshot();
 	T10.click(2);
 	out.longOpen = T10.snapshot();
+	out.longSwept = h.sweep(T10);
 	shell.branch = [
 		{ timestamp: "2026-11-29T10:00:00.000Z", message: { role: "user", content: [said("看看仓库")] } },
 		{ timestamp: "2026-11-29T10:00:10.000Z", message: firstMessage },
@@ -387,6 +451,7 @@ async function fold(quiet, kit, spec) {
 	out.beforeReload = fresh.both(R1, R2);
 	fresh.emit("session_start", { type: "session_start", reason: "reload" });
 	out.rebuilt = fresh.both(R1, R2);
+	out.swept = fresh.sweep(R1, R2);
 	const { AssistantMessageComponent } = await loadPiModule("dist/modes/interactive/components/assistant-message.js");
 	const premise = (label) => new AssistantMessageComponent({ role: "assistant", content: [thinking("一段思考"), said("正文")], stopReason: "stop" }, true, undefined, label, 1, []).render(100).filter((line) => line.trim()).length;
 	out.piPremise = { blank: premise(""), labelled: premise("Thinking...") };
@@ -394,8 +459,24 @@ async function fold(quiet, kit, spec) {
 	return out;
 }
 
+const scenarioPure = async (source, tag) => {
+	const quiet = await loadQuiet(source, tag);
+	return { ...(await pure(source)), loop: loopPure(quiet), mouse: mousePure(quiet) };
+};
+const variantBatch = async (spec, play) => {
+	const variants = {};
+	for (const [name, source] of Object.entries(spec.sources ?? {})) {
+		try {
+			variants[name] = await play(source, name);
+		} catch (error) {
+			variants[name] = { crashed: String(error?.stack ?? error).slice(0, 600) };
+		}
+	}
+	return variants;
+};
 let out = {};
-if (scenario === "pure") out = { pure: { ...(await pure()), loop: loopPure(await loadQuiet()) } };
+if (scenario === "pure") out = { pure: await scenarioPure() };
+if (scenario === "pure-variants") out = { variants: await variantBatch(spec, scenarioPure) };
 if (scenario === "render") {
 	const [resolver, kit] = await Promise.all([captureResolver(), loadPi()]);
 	out = { results: Object.fromEntries(spec.scenes.map((scene) => [scene.name, play(kit, scene, resolver)])) };
@@ -407,9 +488,6 @@ if (scenario === "export") {
 if (scenario === "fold") {
 	const kit = await loadPi();
 	if (!spec.sources) out.fold = await fold(await loadQuiet(), kit, spec);
-	else {
-		out.variants = {};
-		for (const [name, source] of Object.entries(spec.sources)) out.variants[name] = await fold(await loadQuiet(source, name), kit, spec);
-	}
+	else out.variants = await variantBatch(spec, async (source, tag) => fold(await loadQuiet(source, tag), kit, spec));
 }
 process.stdout.write(JSON.stringify(out));

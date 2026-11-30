@@ -98,6 +98,17 @@ def test_loop_overview_counts_thoughts_tools_failures_and_span():
     assert loop["live"] == ["▸ 工具 ×1 · …", "▸ 工具 ×1 · bash 1.5s"]
 
 
+def test_rendered_row_maps_every_rendered_line_to_its_row_and_never_throws():
+    assert pure()["mouse"] == {
+        "open": {"height": 4, "handled": [1, 2, 3], "threw": None},
+        "bodyHandled": True,
+        "shut": {"height": 3, "handled": [1, 2], "threw": None},
+        "hit": ["text", "para", "para", "para", "text", "para"],
+        "others": [None, None, None],
+        "stale": None,
+    }
+
+
 class TestLoopFold:
     def fold(self, spec: dict) -> dict:
         if shutil.which("node") is None:
@@ -105,7 +116,7 @@ class TestLoopFold:
         mod = load("quiet_tui_loop_fold")
         if mod.pi_package_root() is None:
             pytest.skip("无已安装的 pi")
-        return mod.drive(spec)
+        return mod.drive("fold", spec)
 
     def test_replay_folds_the_loop_and_unfolds_on_click(self) -> None:
         assert load("quiet_tui_loop_fold").check(self.fold({})["fold"]) == []
@@ -131,6 +142,7 @@ class TestLoopFold:
             ("streamed-tail-blind", mutated("this.touch(touched, this.cut() ?? this.recent);", "this.touch(touched, this.cut());"), ["封口后的概览给总时长"]),
             ("reload-blind", mutated("\t\tthis.messageAt = undefined;\n\t\tfor (const invalidate of waiting) invalidate();", "\t\tthis.messageAt = undefined;"), ["session_start 重建后的概览"]),
             ("seconds-frozen", mutated("log.lastOwned(log.currentLoop())?.invalidate?.();\n", ""), ["自带渲染器的工具在跑时概览每秒刷新并点名"]),
+            ("hit-inverted", mutated("\t\t\thit.push(index);\n", "\t\t\thit.push(output.length - 1);\n"), ["思考段从正文行收起", "末行思考段从正文行收起"]),
         ]
         sources = {}
         for name, text, _ in cases:
@@ -144,3 +156,28 @@ class TestLoopFold:
         for name, _, expected in cases:
             found = [item for problem in mod.check(variants[name], tickled=name == "seconds-frozen") for item in expected if item in problem]
             assert sorted(set(found)) == sorted(set(expected)), f"{name}: 应报 {expected},实际 {mod.check(variants[name], tickled=name == 'seconds-frozen')}"
+
+    def test_mouse_hit_table_and_guard_flagged(self, tmp_path) -> None:
+        mod = load("quiet_tui_loop_fold")
+        if shutil.which("node") is None:
+            pytest.skip("无 node")
+        source = (REPO / "extensions" / "quiet-tui.ts").read_text()
+
+        def mutated(before: str, after: str) -> str:
+            assert source.count(before) == 1, f"锚点不唯一: {before!r}"
+            return source.replace(before, after)
+
+        cases = [
+            ("hit-inverted", mutated("\t\t\thit.push(index);\n", "\t\t\thit.push(output.length - 1);\n"), ["每一条输出行都应命中", "点击已展开段落的正文行应执行该段的动作", "各行的动作张冠李戴"]),
+            ("guard-dropped", mutated('if (!row || typeof row === "string" || !row.act) return undefined;', 'if (typeof row === "string" || !row.act) return undefined;'), ["越界与负数不得抛"]),
+        ]
+        sources = {}
+        for name, text, _ in cases:
+            assert text != source, f"变异没有生效: {name}"
+            target = tmp_path / f"{name}.ts"
+            target.write_text(text)
+            sources[name] = str(target)
+        variants = mod.drive("pure-variants", {"sources": sources})["variants"]
+        for name, _, expected in cases:
+            found = [item for problem in mod.check_mouse(variants[name]["mouse"]) for item in expected if item in problem]
+            assert sorted(set(found)) == sorted(set(expected)), f"{name}: 应报 {expected},实际 {mod.check_mouse(variants[name]['mouse'])}"

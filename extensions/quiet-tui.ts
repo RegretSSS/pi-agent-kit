@@ -571,18 +571,23 @@ export class RenderedRow implements Component {
 		const prefix = " ".repeat(this.pad);
 		const output: string[] = [];
 		const hit: number[] = [];
+		const emit = (index: number, text: string) => {
+			output.push(prefix + this.tail.truncateToWidth(text, room, "…"));
+			hit.push(index);
+		};
 		for (let index = 0; index < this.plan.length; index++) {
 			const row = this.plan[index];
-			if (typeof row !== "string" && "para" in row) this.paragraph(row, room, prefix, output, hit, index);
-			else hit.push(output.push(prefix + this.tail.truncateToWidth(typeof row === "string" ? row : row.text, room, "…")) - 1);
+			if (typeof row === "string") emit(index, row);
+			else if ("para" in row) this.paragraph(row, room, index, emit);
+			else emit(index, row.text);
 		}
 		this.cache = { plan: this.plan, pad: this.pad, width, output, hit };
 		return output;
 	}
 
-	private paragraph(row: Extract<Row, { para: Passage }>, room: number, prefix: string, output: string[], hit: number[], index: number) {
-		const emit = (text: string) => hit.push(output.push(prefix + this.tail.truncateToWidth(row.tint(text), room, "…")) - 1);
-		if (!row.open) return emit(`▸ ${row.para.head}`);
+	private paragraph(row: Extract<Row, { para: Passage }>, room: number, index: number, emit: (index: number, text: string) => void) {
+		const put = (text: string) => emit(index, row.tint(text));
+		if (!row.open) return put(`▸ ${row.para.head}`);
 		const lines: string[] = [];
 		let overflow = false;
 		outer: for (const line of row.para.text.split("\n")) {
@@ -594,14 +599,14 @@ export class RenderedRow implements Component {
 				lines.push(part);
 			}
 		}
-		for (let at = 0; at < lines.length; at++) emit(at === 0 ? `▾ ${lines[at]}` : `  ${lines[at]}`);
-		if (overflow) emit("  …");
+		for (let at = 0; at < lines.length; at++) put(at === 0 ? `▾ ${lines[at]}` : `  ${lines[at]}`);
+		if (overflow) put("  …");
 	}
 
 	handleMouse(event: TuiMouseEvent): { handled: boolean } | undefined {
 		if (!this.cache || event.type !== "click" || event.button !== "left") return undefined;
 		const row = this.plan[this.cache.hit[event.y]];
-		if (typeof row === "string" || !row.act) return undefined;
+		if (!row || typeof row === "string" || !row.act) return undefined;
 		row.act();
 		return { handled: true };
 	}

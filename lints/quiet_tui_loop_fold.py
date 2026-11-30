@@ -21,12 +21,12 @@ def pi_package_root() -> Path | None:
     return None
 
 
-def drive(spec: dict) -> dict:
+def drive(scenario: str, spec: dict) -> dict:
     root = pi_package_root()
     if root is None:
         raise LookupError("找不到已安装的 pi 包根")
     result = subprocess.run(
-        ["node", "--experimental-strip-types", "--no-warnings", str(DRIVER), "fold"],
+        ["node", "--experimental-strip-types", "--no-warnings", str(DRIVER), scenario],
         input=json.dumps(spec),
         capture_output=True,
         text=True,
@@ -43,8 +43,35 @@ def rows(snapshot: dict) -> list[str]:
     return [line.strip() for line in snapshot["text"]]
 
 
+def crashed(record: dict) -> list[str]:
+    if record.get("crashed"):
+        return [f"剧本执行时抛了异常(真机上会把 pi 带崩): {str(record['crashed'])[:300]}"]
+    return []
+
+
+def check_mouse(mouse: dict) -> list[str]:
+    problems = crashed(mouse)
+    if problems:
+        return problems
+    if mouse.get("open") != {"height": 4, "handled": [1, 2, 3], "threw": None}:
+        problems.append(f"段落展开时每一条输出行都应命中它所属的计划行(正文行也算),越界与负数不得抛: {mouse.get('open')}")
+    if mouse.get("bodyHandled") is not True:
+        problems.append(f"点击已展开段落的正文行应执行该段的动作: {mouse.get('bodyHandled')}")
+    if mouse.get("shut") != {"height": 3, "handled": [1, 2], "threw": None}:
+        problems.append(f"段落收起后只剩标题行可点: {mouse.get('shut')}")
+    if mouse.get("hit") != ["text", "para", "para", "para", "text", "para"]:
+        problems.append(f"各行的动作张冠李戴: {mouse.get('hit')}")
+    if mouse.get("others") != [None, None, None]:
+        problems.append(f"右键、滚轮、中键不该触发动作: {mouse.get('others')}")
+    if mouse.get("stale") is not None:
+        problems.append("换了内容还没渲染时点击不该命中旧行")
+    return problems
+
+
 def check(fold: dict, tickled: bool = True) -> list[str]:
-    problems = []
+    problems = crashed(fold)
+    if problems:
+        return problems
     pair = {name: (part["one"], part["two"]) for name, part in fold.items() if isinstance(part, dict) and set(part) == {"one", "two"}}
 
     def want(name: str, snapshot: dict, count: int, *needles: str) -> None:
@@ -72,7 +99,12 @@ def check(fold: dict, tickled: bool = True) -> list[str]:
         problems.append("点击概览行应由 quiet-tui 接管,不能落回 pi 的单工具翻转")
     want("展开后的组首行", pair["opened"][0], 4, "▾ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1", "▸ 先看目录结构", "$ sleep 4; echo X; exit 5 ✓ 1.2s")
     want("展开后的末行", pair["opened"][1], 5, "▸ 第二步:读文件", "read ~/workspace/x.ts:1-200 ✗ 1.2s", "cat: /none: No such file or directory", "▸ 答案前的最后一段思考")
+    want("末行思考段展开", fold["tailOpen"], 6, "▾ 答案前的最后一段思考", "还要再想一句")
+    want("末行思考段从正文行收起", fold["tailShut"], 5, "▸ 答案前的最后一段思考")
     want("思考段展开", fold["passageOpen"], 5, "▾ 先看目录结构", "再决定读哪个文件")
+    want("思考段从正文行收起", fold["bodyShut"], 4, "▸ 先看目录结构")
+    if fold["callAfterPassageExpanded"]["rows"] <= fold["passageOpen"]["rows"]:
+        problems.append("已展开段落后的命令行没有动作,这一下应落回 pi 的单工具翻转把工具展开")
     want("思考段收起", fold["passageShut"], 4, "▸ 先看目录结构")
     want("点击头行收起", pair["reclosed"][0], 0)
     want("收起后回到概览", pair["reclosed"][1], 2, "▸ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1")
@@ -102,11 +134,14 @@ def check(fold: dict, tickled: bool = True) -> list[str]:
         problems.append(f"session_start 时应把隐藏思考的标签设空(pi 在 reload 和会话切换前会恢复默认;ctx 只在事件处理器的第二个参数里): {fold['labels']}")
     if not fold["piPremise"]["blank"] < fold["piPremise"]["labelled"]:
         problems.append(f"pi 1.7.0 的前提变了:标签为空时隐藏的思考段应不占行: {fold['piPremise']}")
+    for name, label in (("swept", "reload 重建后"), ("longSwept", "40 行思考展开后")):
+        if fold[name]["threw"] is not None:
+            problems.append(f"{label}在真实组件上点遍每一行时抛了异常(真机上会把 pi 带崩): {fold[name]['threw']}")
     return problems
 
 
 def lint() -> list[str]:
-    return check(drive({})["fold"])
+    return check(drive("fold", {})["fold"]) + check_mouse(drive("pure", {})["pure"]["mouse"])
 
 
 if __name__ == "__main__":
@@ -120,5 +155,5 @@ if __name__ == "__main__":
         sys.exit(1)
     for item in found:
         print(f"{NAME}: {item}")
-    print(f"{NAME}: ok(思考+工具循环折成一行,点击展开;每秒刷新运行时长)" if not found else "")
+    print(f"{NAME}: ok(思考+工具循环折成一行,点击展开;每秒刷新运行时长;鼠标点遍每一行都命中所属行、不抛)" if not found else "")
     sys.exit(1 if found else 0)
