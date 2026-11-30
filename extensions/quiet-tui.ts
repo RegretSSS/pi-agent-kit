@@ -881,7 +881,7 @@ export function wireLoop(pi: Host, clock: () => number = Date.now): LoopAccess {
 		unlisten?.();
 		unlisten = ctx?.ui?.onTerminalInput?.(syncAfterInput);
 		ctx?.ui?.setHiddenThinkingLabel?.("");
-		log.rebuild(ctx?.sessionManager?.getBranch?.() ?? []);
+		log.rebuild(ctx?.sessionManager?.buildContextEntries?.() ?? []);
 		seen = loop.folding();
 	});
 	pi.on("session_shutdown", () => disarmTicker());

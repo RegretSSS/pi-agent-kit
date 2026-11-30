@@ -17,9 +17,9 @@ NAME = "session_trim_after_session_switch"
 PROVIDER = "trimprobe"
 ITEM = "裁剪窗口之前加的待办"
 TRIMMED = "会话历史已裁剪"
-REFUSED = "会话没裁"
 NAMES = ["session-trim.ts", "todo.ts"]
 SMALL = {"compactions": 4, "per": 40, "pad": 50}
+COUNTS = ("userMessages", "assistantMessages", "toolCalls", "toolResults", "totalMessages")
 
 
 def helper(name: str):
@@ -101,13 +101,13 @@ class Rpc:
     def counted(self, needle: str) -> int:
         return sum(needle in line for line in self.lines)
 
-    def todo_list(self) -> str | None:
+    def tool_text(self, tool: str) -> str | None:
         for line in self.lines:
             try:
                 item = json.loads(line)
             except ValueError:
                 continue
-            if item.get("type") == "tool_execution_end" and item.get("toolName") == "todo":
+            if item.get("type") == "tool_execution_end" and item.get("toolName") == tool:
                 content = (item.get("result") or {}).get("content") or []
                 return content[0].get("text") if content else None
         return None
@@ -115,6 +115,53 @@ class Rpc:
     def close(self):
         self.proc.kill()
         self.proc.wait()
+
+
+def totals(data: bytes) -> dict:
+    counts = dict.fromkeys(COUNTS, 0)
+    tokens = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+    cost = 0.0
+    for line in data.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("type") in ("usage", "compaction", "branch_summary") and entry.get("usage"):
+            tokens = {key: tokens[key] + entry["usage"].get(key, 0) for key in tokens}
+            cost += (entry["usage"].get("cost") or {}).get("total", 0)
+        if entry.get("type") != "message":
+            continue
+        message = entry.get("message") or {}
+        counts["totalMessages"] += 1
+        if message.get("role") == "user":
+            counts["userMessages"] += 1
+        elif message.get("role") == "toolResult":
+            counts["toolResults"] += 1
+            if message.get("usage"):
+                tokens = {key: tokens[key] + message["usage"].get(key, 0) for key in tokens}
+                cost += (message["usage"].get("cost") or {}).get("total", 0)
+        elif message.get("role") == "assistant":
+            counts["assistantMessages"] += 1
+            content = message.get("content")
+            counts["toolCalls"] += sum(1 for block in (content if isinstance(content, list) else []) if isinstance(block, dict) and block.get("type") == "toolCall")
+            if message.get("usage"):
+                tokens = {key: tokens[key] + message["usage"].get(key, 0) for key in tokens}
+                cost += (message["usage"].get("cost") or {}).get("total", 0)
+    return {**counts, "tokens": {**tokens, "total": sum(tokens.values())}, "cost": cost}
+
+
+def same_stats(stats: dict | None, want: dict) -> list[str]:
+    if not stats or not stats.get("success"):
+        return [f"get_session_stats 没成功: {stats}"]
+    got = stats["data"]
+    problems = [f"裁剪后 get_session_stats 的 {key} 只剩窗口: 应为 {want[key]},实得 {got.get(key)}" for key in COUNTS if got.get(key) != want[key]]
+    if (got.get("tokens") or {}).get("total") != want["tokens"]["total"] or any((got.get("tokens") or {}).get(key) != want["tokens"][key] for key in ("input", "output", "cacheRead", "cacheWrite")):
+        problems.append(f"裁剪后 get_session_stats 的 token 累计只剩窗口: 应为 {want['tokens']},实得 {got.get('tokens')}")
+    if abs((got.get("cost") or 0) - want["cost"]) > 1e-6:
+        problems.append(f"裁剪后 get_session_stats 的花费只剩窗口: 应为 {want['cost']},实得 {got.get('cost')}")
+    return problems
 
 
 def lint() -> list[str]:
@@ -141,9 +188,13 @@ def lint() -> list[str]:
                 ScriptedModel.script = deque([("tool", "todo", {"action": "list"}), ("text", "好了")])
                 switched = rpc.call("2", {"type": "switch_session", "sessionPath": str(session)}, 4)
                 rpc.call("3", {"type": "prompt", "message": "看看清单"}, 3)
+                listed = rpc.tool_text("todo")
+                stats = rpc.call("4", {"type": "get_session_stats"}, 0)
+                want = totals(session.read_bytes())
+                entries = rpc.call("5", {"type": "get_entries"}, 1)
+                made["rows"] = sum(1 for line in session.read_bytes().split(b"\n") if line.strip()) - 1
                 alive = rpc.proc.poll() is None
-                trimmed, refused, listed = rpc.counted(TRIMMED), rpc.counted(REFUSED), rpc.todo_list()
-                errors = rpc.errors[-5:]
+                trimmed, errors = rpc.counted(TRIMMED), rpc.errors[-5:]
             finally:
                 rpc.close()
             with session.open("rb") as handle:
@@ -156,16 +207,19 @@ def lint() -> list[str]:
         problems.append(f"RPC 的首次提问或换会话没成功: first={first} switched={switched}")
     if not alive:
         problems.append(f"换到大会话后 pi 进程没了: {errors}")
-    if trimmed == 0 or refused:
-        problems.append(f"换到大会话(旧扩展实例已作废)后应照样裁剪且不该有「{REFUSED}」: 裁剪提示 {trimmed} 条, 拒裁提示 {refused} 条")
+    if trimmed == 0:
+        problems.append(f"换到大会话后应出现「{TRIMMED}」: {trimmed} 条")
     if ITEM not in (listed or ""):
         problems.append(f"换会话并裁剪后 todo 清单丢了窗口之前加的条目: {listed!r}")
     tail = grown[size:]
-    snapshots = tail.count(b'"todo-state"')
-    if hashlib.sha256(grown[:size]).hexdigest() != head or tail.count(b"\n") <= snapshots:
+    if hashlib.sha256(grown[:size]).hexdigest() != head or not tail.strip():
         problems.append("会话文件里原有的内容被动了,或换会话之后没有追加任何内容")
-    if snapshots != 1:
-        problems.append(f"换会话后的那次裁剪应让在岗的 todo 检查点恰好落一份快照: 追加了 {snapshots} 份")
+    problems += same_stats(stats, want)
+    got = (entries or {}).get("data") or {}
+    rows = got.get("entries") or []
+    early = [entry for entry in rows if entry.get("type") == "message" and (entry.get("message") or {}).get("role") == "user" and "开始" in json.dumps((entry.get("message") or {}).get("content"), ensure_ascii=False)]
+    if not early or len(rows) != made["rows"]:
+        problems.append(f"裁剪后 get_entries 里窗口之前的条目应原样读回(第一条提问「开始」在,条数与文件一致): 早条目 {len(early)} 条,共 {len(rows)} 条,文件里 {made['rows']} 条")
     return problems
 
 
@@ -181,5 +235,5 @@ if __name__ == "__main__":
         sys.exit(1)
     for item in found:
         print(f"{NAME}: {item}")
-    print(f"{NAME}: ok(真实 pi 换到大会话后照样裁剪:旧扩展实例已作废也不拦裁剪,todo 清单完整,只追加一份快照)" if not found else "")
+    print(f"{NAME}: ok(真实 pi 换到大会话后照样裁剪:todo 清单完整,get_session_stats 仍是全会话累计,get_entries 能原样读回窗口之前的条目)" if not found else "")
     sys.exit(1 if found else 0)

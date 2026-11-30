@@ -5,6 +5,21 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
+TRIMMED = "会话历史已裁剪:共 209 条,窗口外 205 条只留骨架(留最近 3 次压缩;文件没动)"
+LOST = "会话历史里有条目(「u1」)的正文从会话文件里读不回来,它只剩骨架"
+WIRING = {
+    "steps": [["session_start", 0], ["shutdown"], ["start-after-shutdown"]],
+    "firstNotes": [TRIMMED],
+    "coldAfterStart": True,
+    "stormText": "第 197 条",
+    "longOnes": [70000, 150000],
+    "pendingAfterStorm": [2000],
+    "settledCold": True,
+    "notesAfterStorm": 1,
+    "clearedAfterShutdown": True,
+    "lostValue": [[], ""],
+    "lostWarns": [LOST],
+}
 
 
 def load(name: str):
@@ -22,9 +37,9 @@ def ready() -> bool:
     return True
 
 
-def pure() -> dict:
+def pure(source: str | None = None) -> dict:
     ready()
-    return load("session_trim_keeps_context").drive("pure", {})["pure"]
+    return load("session_trim_keeps_context").drive("pure", {"source": source} if source else {})["pure"]
 
 
 def test_anchor_opens_at_the_first_entry_the_chosen_compaction_kept():
@@ -34,35 +49,31 @@ def test_anchor_opens_at_the_first_entry_the_chosen_compaction_kept():
     assert out["none"] is None
 
 
-def test_lead_keeps_the_latest_name_level_and_model_plus_every_agent_record():
-    lead = ["name", "record", "thinking", "model"]
-    assert pure()["leads"] == [[], lead, lead, lead]
-
-
 def test_policy_defaults_and_the_adaptive_gate():
     out = pure()
     plain = {"enabled": True, "keepCompactions": 3, "minEntries": 3000}
     assert out["policies"] == [plain, plain, {**plain, "enabled": False}, plain, plain, {**plain, "keepCompactions": 7}, {**plain, "minEntries": 40}]
-    assert out["plans"] == [None, 5, 15, None, None]
+    assert out["plans"] == [None, 5, 15, None, 10, None, 5]
 
 
-def test_apply_rechains_the_lead_in_front_of_the_window_and_reindexes():
-    out = pure()
-    head = ["head", "name", "record", "thinking", "model"]
-    assert out["applied"] == {
-        "anchor": 11,
-        "report": {"dropped": 7, "kept": 15},
-        "chain": head + ["call", "result", "compaction", "call", "result", "call", "result", "compaction", "call", "result", "answer"],
-        "links": [None, "e0", "e1", "e2", "e3", "e10", "e11", "e12", "e13", "e14", "e15", "e16", "e17", "e18", "e19"],
-        "size": 15,
+def test_cold_entries_keep_their_shape_and_lose_only_the_heavy_fields():
+    frost = pure()["frost"]
+    assert frost["order"] == ["head", "u1", "c1", "a1", "x1", "n1"]
+    assert frost["report"] == {"total": 5, "kept": 2, "cold": 3, "fresh": 3, "refrozen": 0}
+    assert frost["untouched"] == {"total": 5, "kept": 2, "cold": 3, "fresh": 0, "refrozen": 0}
+    assert frost["reread"] == {"total": 5, "kept": 2, "cold": 3, "fresh": 0, "refrozen": 0}
+    assert frost["shapes"] == {
+        "u1": {"cold": [True], "value": {"id": "u1", "parentId": None, "type": "message", "message": {"role": "user", "content": []}}},
+        "c1": {"cold": [True, True], "value": {"id": "c1", "parentId": "u1", "type": "compaction", "firstKeptEntryId": "a1", "tokensBefore": 10, "summary": ""}},
+        "a1": {"cold": [True], "value": {"id": "a1", "parentId": "c1", "type": "message", "message": {"role": "assistant", "usage": {"input": 5}, "content": []}}},
+        "x1": {"cold": [False], "value": {"id": "x1", "parentId": "a1", "type": "custom", "customType": "note", "data": {"hello": "world"}}},
+        "n1": {"cold": [], "value": {"id": "n1", "parentId": "x1", "type": "session_info", "name": "名字"}},
     }
-    assert out["tight"] == {
-        "anchor": 16,
-        "report": {"dropped": 12, "kept": 10},
-        "chain": head + ["call", "result", "compaction", "call", "result", "answer"],
-        "links": [None, "e0", "e1", "e2", "e3", "e15", "e16", "e17", "e18", "e19"],
-        "size": 10,
-    }
+
+
+def test_factory_trims_on_start_compact_and_tree_and_rearms_after_a_storm():
+    wiring = pure()["wiring"]
+    assert {key: wiring[key] for key in WIRING} == WIRING
 
 
 def test_trim_keeps_everything_the_model_and_the_tools_see():
@@ -75,7 +86,6 @@ def test_each_regression_flagged(tmp_path) -> None:
     ready()
     mod = load("session_trim_keeps_context")
     source = (REPO / "extensions" / "session-trim.ts").read_text()
-    todo = (REPO / "extensions" / "todo.ts").read_text()
 
     def mutated(text: str, *edits: tuple[str, str]) -> str:
         for before, after in edits:
@@ -88,39 +98,28 @@ def test_each_regression_flagged(tmp_path) -> None:
         target.write_text(text)
         return str(target)
 
-    lead_line = "return picked.sort((one, two) => one.index - two.index).map((item) => item.entry);"
-    loud_line = '\t\t\tctx.ui?.notify?.(`会话没裁:「${name}」的检查点失败了(${error instanceof Error ? error.message : String(error)}),历史原样留在内存里`, "warning");\n\t\t\treturn undefined;'
-    shutdown_block = '\tpi.on("session_shutdown", async () => {\n\t\ttrimCheckpoints().delete("todo");\n\t});\n'
-    register_block = (
-        '\tpi.on("session_start", async (_event, ctx) => {\n\t\trebuild(ctx);\n\t\ttrimCheckpoints().set("todo", (append, path, window) => {\n'
-        "\t\t\tconst full = todoCheckpoint(append)(path, window);\n"
-        "\t\t\tif (full) state = full;\n\t\t});\n\t});\n"
-        '\tpi.on("session_tree", async (_event, ctx) => rebuild(ctx));\n'
-    ) + shutdown_block
-    factory_block = (
-        '\ttrimCheckpoints().set("todo", (path, window) => {\n'
-        "\t\tconst full = todoCheckpoint((customType, data) => pi.appendEntry(customType, data))(path, window);\n"
-        "\t\tif (full) state = full;\n\t});\n"
-        '\tpi.on("session_start", async (_event, ctx) => rebuild(ctx));\n'
-        '\tpi.on("session_tree", async (_event, ctx) => rebuild(ctx));\n'
-    )
     cases = [
-        ("lead-dropped", mutated(source, (lead_line, "return [];")), {}, [], ["裁剪前后思考档位变了", "链条前面应只剩"]),
-        ("window-at-compaction", mutated(source, ('const at = firstKept === undefined ? -1 : path.findIndex((entry) => entry.id === firstKept);', "const at = -1;"), ("return chosen === compactions[compactions.length - 1] ? undefined : chosen;", "return chosen;")), {"sessionTrim": {"keepCompactions": 1, "minEntries": 10}}, [], ["裁剪前后发给模型的消息变了"]),
-        ("checkpoint-skipped", mutated(source, ("\t\t\tawait checkpoint((customType, data) => pi.appendEntry(customType, data), path, path.slice(anchor));\n", "")), {}, [], ["裁剪前后todo 状态变了"]),
-        ("checkpoint-writer-dropped", mutated(source, ("await checkpoint((customType, data) => pi.appendEntry(customType, data), path, path.slice(anchor));", "await checkpoint(undefined, path, path.slice(anchor));")), {}, [], ["应把内存里的条目裁到 62 条"]),
-        ("graft-dropped", mutated(source, ("\tfor (let index = 1; index < chain.length; index++) chain[index].parentId = chain[index - 1].id;\n\tchain[0].parentId = null;\n", "")), {}, [], ["链条前面应只剩", "裁剪后应是一条单一根的链"]),
-        ("flush-blind", mutated(source, (" || manager.flushed !== true", "")), {}, [], ["不落盘的会话不该裁"]),
-        ("gate-dropped", mutated(source, (" || anchor - leadOf(path, anchor).length <= policy.minEntries", "")), {}, [], ["可裁的前缀没超过阈值的小会话不该裁"]),
-        ("hook-failure-ignored", mutated(source, (loud_line, "void error;")), {}, [], ["检查点抛错时不该裁"]),
-        ("hook-failure-silent", mutated(source, (loud_line, "\t\t\treturn undefined;")), {}, [], ["检查点失败导致没裁时必须出声告警"]),
-        ("anonymous-registry", source, {}, mutated(todo, ('.set("todo", (append, path, window)', '.set(`todo${Math.random()}`, (append, path, window)')), ["换过会话后(旧实例的 pi 已失效)仍应裁剪", "todo 实例退场后不该再调用它的检查点"]),
-        ("factory-registration", source, {}, mutated(todo, (register_block, factory_block)), ["todo 实例退场后不该再调用它的检查点"]),
-        ("no-cleanup", source, {}, mutated(todo, (shutdown_block, "")), ["todo 实例退场后不该再调用它的检查点"]),
-        ("todo-checkpoint-silent", source, {}, mutated(todo, ("\t\tappend(LEGACY_SNAPSHOT_ENTRY, full);\n\t\treturn full;\n", "\t\treturn full;\n")), ["裁剪前后todo 状态变了"]),
+        ("window-blind", mutated(source, ('if (entry.type === "session" || window.has(entry.id)) continue;', 'if (entry.type === "session") continue;')), {}, ["窗口里的条目应原样留在内存里", "应把窗口外的条目冷掉"]),
+        ("window-at-compaction", mutated(source, ('const at = firstKept === undefined ? -1 : path.findIndex((entry) => entry.id === firstKept);', "const at = -1;"), ("return chosen === compactions[compactions.length - 1] ? undefined : chosen;", "return chosen;")), {"sessionTrim": {"keepCompactions": 1, "minEntries": 10}}, ["窗口里的条目应原样留在内存里", "应把窗口外的条目冷掉"]),
+        ("entry-dropping", mutated(source, ("const state = chill(store, manager, index);", "manager.fileEntries.splice(index, 1);\n\t\tmanager.byId.delete(entry.id);\n\t\tconst state = 0;")), {}, ["裁剪前后条目总数变了", "底栏累计与花费拆分变了", "裁剪前后todo 状态变了"]),
+        ("read-back-broken", mutated(source, ("const real = readBack(store, entry);", "const real = undefined as TrimEntry | undefined;")), {}, ["冷条目被访问时应从会话文件读回原样正文", "整份读一遍"]),
+        ("no-refreeze", mutated(source, ("const seen = (entry as Holder)[STORE] !== undefined;", "if ((entry as Holder)[STORE]) return COLD.none;\n\tconst seen = (entry as Holder)[STORE] !== undefined;")), {}, ["读回过的条目重裁时应再次变冷"]),
+        ("flush-blind", mutated(source, (" || manager.flushed !== true", "")), {}, ["不落盘的会话不该裁"]),
+        ("gate-dropped", mutated(source, (" || anchor <= policy.minEntries", "")), {}, ["可裁的前缀没超过阈值的小会话不该裁"]),
+        ("lost-silent", mutated(source, ("\tstore.hooks?.warn(`会话历史里有条目(「${entry.id}」)的正文从会话文件里读不回来,它只剩骨架`);\n", "")), {}, ["正文从文件里读不回来时应退成空值"]),
     ]
-    for name, text, settings, todo_text, expected in cases:
-        assert text != source or todo_text != [], f"变异没有生效: {name}"
-        problems = mod.check(mod.replay(written(name, text) if text != source else None, settings or None, written(name, todo_text) if todo_text else None))
+    for name, text, settings, expected in cases:
+        assert text != source, f"变异没有生效: {name}"
+        problems = mod.check(mod.replay(written(name, text), settings or None))
         found = sorted({needle for item in problems for needle in expected if needle in item})
-        assert sorted(set(found)) == sorted(set(expected)), f"{name}: 应报 {expected}"
+        assert sorted(set(found)) == sorted(set(expected)), f"{name}: 应报 {expected},实际 {problems}"
+
+    wiring_cases = [
+        ("rearm-deaf", mutated(source, ("\tif (store.thawed >= RESTLESS) store.hooks?.rearm();\n", "")), ["pendingAfterStorm", "settledCold"]),
+        ("shutdown-deaf", mutated(source, ("\t\tlive = false;\n\t\tclearTimeout(timer);\n", "\t\tclearTimeout(timer);\n")), ["steps"]),
+    ]
+    for name, text, expected in wiring_cases:
+        assert text != source, f"变异没有生效: {name}"
+        wiring = pure(written(name, text))["wiring"]
+        differing = sorted(key for key in WIRING if wiring[key] != WIRING[key])
+        assert differing and set(expected) <= set(differing), f"{name}: 应报 {expected},实际不同的字段 {differing}"

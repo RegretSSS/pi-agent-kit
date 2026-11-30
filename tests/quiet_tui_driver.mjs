@@ -239,7 +239,13 @@ function harness(quiet, kit, shell, clock) {
 			},
 			getToolsExpanded: () => shell.toolsExpanded,
 		},
-		sessionManager: { getBranch: () => shell.branch },
+		sessionManager: {
+			buildContextEntries: () => shell.branch,
+			getBranch: () => {
+				shell.wholeBranch = (shell.wholeBranch ?? 0) + 1;
+				return shell.branch;
+			},
+		},
 	};
 	const loop = quiet.wireLoop(pi, () => clock.at);
 	quiet.registerQuiet(pi, { truncateToWidth: kit.piTui.truncateToWidth, wrapTextWithAnsi: kit.piTui.wrapTextWithAnsi }, loop);
@@ -565,6 +571,7 @@ async function fold(quiet, kit, spec) {
 	english.emit("session_start", { type: "session_start", reason: "reload" });
 	out.englishRebuilt = E1.snapshot();
 	out.labels = [...shell.labels, ...freshShell.labels];
+	out.wholeBranchReads = [shell, freshShell, engShell, englishShell].map((one) => one.wholeBranch ?? 0);
 	out.piPremise = { blank: premise(""), labelled: premise("Thinking...") };
 	out.labels = [...shell.labels, ...freshShell.labels];
 	return out;

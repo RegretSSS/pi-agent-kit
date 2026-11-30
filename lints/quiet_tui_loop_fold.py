@@ -154,6 +154,8 @@ def check(fold: dict, tickled: bool = True) -> list[str]:
     want("英文提问时概览用英文", fold["english"], 2, "▸ Thinking ×1 · Tools ×1 · …")
     want("设置里强制的语言优先", fold["pinned"], 2, "▸ 思考 ×1 · 工具 ×1 · …")
     want("reload 重建后按分支里的提问语言", fold["englishRebuilt"], 2, "▸ Thinking ×1 · Tools ×1 · 2.0s")
+    if any(fold["wholeBranchReads"]):
+        problems.append(f"session_start 重建只该读压缩后的窗口(buildContextEntries),却读了 {sum(fold['wholeBranchReads'])} 次整条分支——冷条目会被整份读回内存")
     if fold["labels"] != ["", ""]:
         problems.append(f"session_start 时应把隐藏思考的标签设空(pi 在 reload 和会话切换前会恢复默认;ctx 只在事件处理器的第二个参数里): {fold['labels']}")
     if not fold["piPremise"]["blank"] < fold["piPremise"]["labelled"]:

@@ -152,6 +152,7 @@ class TestLoopFold:
             ("votes-blind", mutated('return this.pinned() ?? (this.votes.han > this.votes.latin ? "zh" : "en");', 'return this.pinned() ?? "zh";'), ["英文提问时概览用英文"]),
             ("adopt-cross-turn", mutated("\t\tconst loop = this.close();\n\t\tthis.recent = undefined;\n", "\t\tconst loop = this.close();\n"), ["跨轮的回答前思考不并进上一轮的循环"]),
             ("reload-blind", mutated("\t\tthis.messageAt = undefined;\n\t\tfor (const invalidate of waiting) invalidate();", "\t\tthis.messageAt = undefined;"), ["session_start 重建后的概览"]),
+            ("whole-branch", mutated("log.rebuild(ctx?.sessionManager?.buildContextEntries?.() ?? []);", "log.rebuild(ctx?.sessionManager?.getBranch?.() ?? []);"), ["session_start 重建只该读压缩后的窗口"]),
             ("seconds-frozen", mutated("log.lastOwned(log.currentLoop())?.invalidate?.();\n", ""), ["自带渲染器的工具在跑时概览每秒刷新并点名"]),
             ("hit-inverted", mutated("\t\t\thit.push(index);\n", "\t\t\thit.push(output.length - 1);\n"), ["思考段从正文行收起", "末行思考段从正文行收起"]),
         ]
