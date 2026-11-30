@@ -121,6 +121,13 @@
 - 不动的:low/high/off;openai-completions 的模型(本来就把档位原样发成 `reasoning_effort`);内置 Anthropic 模型(元数据没有 `thinkingLevelMap`)
 - 测试面:`lints/thinking_effort_wire.py`(真实 pi 对线,六个情形)、`tests/thinking_effort_driver.mjs` + `tests/test_thinking_effort.py`(纯函数、接线、五条变异)
 
+## D42 · session-trim 扩展 `extensions/session-trim.ts`（2026-11-30）
+
+- `session_start` 后把 `sessionManager` 内存里的会话裁到「最近 K 次压缩」(默认 3):窗口从最近第 K 次压缩的首个保留条目起到叶子;窗口外只留会话名、最近一次档位与模型变更、子代理记录,接成一条链;文件不动,只追加
+- 自适应:可裁的前缀不超过 3000 条(`sessionTrim.minEntries`)不裁;没有压缩不裁;`sessionTrim.enabled: false` 关闭;只裁落盘会话
+- 裁前先跑检查点(`globalThis[Symbol.for("pi-agent-kit.session-trim")]`,todo 在这里落快照),任一失败就放弃本次;裁后主动触发一次全量 GC,常驻内存约十几秒后回落
+- 发给模型的消息、档位、模型、会话名、标签必须逐项不变——`lints/session_trim_keeps_context` 与 E2E `lints/session_trim_real_session` 守着
+
 ## 部署（每件完成即部署+实测，独立 commit）
 
 - desktop：`extensions/*.ts` → `~/.pi/agent/extensions/`；MCP 同步实跑；AGENTS.md 落位
