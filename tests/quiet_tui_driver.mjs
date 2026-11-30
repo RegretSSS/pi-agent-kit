@@ -144,6 +144,8 @@ async function pure(source) {
 			quiet.codemodeFailure({ content: [] }),
 		],
 		mcp: quiet.mcpLabel("mcp__docs__search"),
+		votes: [quiet.scriptVotes("看一下 README 文件"), quiet.scriptVotes("帮我把这个函数拆开"), quiet.scriptVotes("123 !!"), quiet.scriptVotes("")],
+		pinned: ["en", "zh", "fr", undefined].map(quiet.pinnedLanguage),
 		path: quiet.shortenPath(`${process.env.HOME}/x/y`),
 	};
 }
@@ -208,11 +210,11 @@ function loopPure(quiet) {
 	return {
 		passage: [quiet.passageText("  先想一步  \n\n  再想一步  "), quiet.passageText("x".repeat(quiet.LOOP_PASSAGE_CHARS + 5)).length, quiet.passageText(7)],
 		counts: [quiet.countThoughts(loop), quiet.countFailed(loop), quiet.loopFoldable(loop), quiet.loopSpan(loop, 0)],
-		overview: [quiet.loopOverview(loop, false, 0, plain), quiet.loopOverview(loop, true, 0, plain)],
+		overview: [quiet.loopOverview(loop, false, 0, plain, "zh"), quiet.loopOverview(loop, true, 0, plain, "en")],
 		live: (() => {
 			const fresh = new quiet.LoopLog(() => 7_000);
 			fresh.calls({ content: [call("c", "bash", {})] });
-			return [quiet.loopOverview(fresh.currentLoop(), false, 7_000, plain), fresh.started("c", "bash") && quiet.loopOverview(fresh.currentLoop(), false, 8_500, plain)];
+			return [quiet.loopOverview(fresh.currentLoop(), false, 7_000, plain, "zh"), fresh.started("c", "bash") && quiet.loopOverview(fresh.currentLoop(), false, 8_500, plain, "en")];
 		})(),
 	};
 }
@@ -536,6 +538,33 @@ async function fold(quiet, kit, spec) {
 	out.swept = fresh.sweep(R1, R2, Q1, Q3);
 	const { AssistantMessageComponent } = await loadPiModule("dist/modes/interactive/components/assistant-message.js");
 	const premise = (label) => new AssistantMessageComponent({ role: "assistant", content: [thinking("一段思考"), said("正文")], stopReason: "stop" }, true, undefined, label, 1, []).render(100).filter((line) => line.trim()).length;
+	const engShell = { settings: { hideThinkingBlock: true }, toolsExpanded: false, labels: [], input: null, branch: [], resolver: null };
+	const eng = harness(quiet, kit, engShell, clock);
+	eng.emit("session_start", { type: "session_start", reason: "startup" });
+	eng.ask("take a look at the repo");
+	const abroad = [thinking("check the tree first"), call("u1", "bash", { command: "echo one" })];
+	eng.stream(abroad);
+	const U1 = eng.row("u1", "bash", abroad[1].arguments);
+	U1.begin();
+	const abroadMessage = eng.finish(abroad);
+	out.english = U1.snapshot();
+	engShell.settings.quietTui = { language: "zh" };
+	U1.component.invalidate();
+	out.pinned = U1.snapshot();
+	delete engShell.settings.quietTui;
+	engShell.branch = [
+		{ timestamp: "2026-11-29T11:00:00.000Z", message: { role: "user", content: [said("please continue in English")] } },
+		{ timestamp: "2026-11-29T11:00:10.000Z", message: abroadMessage },
+		{ timestamp: "2026-11-29T11:00:12.000Z", message: { role: "toolResult", toolCallId: "u1", isError: false } },
+	];
+	const englishShell = { ...engShell, settings: { hideThinkingBlock: true }, labels: [], branch: [...engShell.branch] };
+	const english = harness(quiet, kit, englishShell, clock);
+	const E1 = english.row("u1", "bash", abroad[1].arguments);
+	E1.begin();
+	E1.finish("one");
+	english.emit("session_start", { type: "session_start", reason: "reload" });
+	out.englishRebuilt = E1.snapshot();
+	out.labels = [...shell.labels, ...freshShell.labels];
 	out.piPremise = { blank: premise(""), labelled: premise("Thinking...") };
 	out.labels = [...shell.labels, ...freshShell.labels];
 	return out;

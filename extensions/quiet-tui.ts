@@ -254,6 +254,19 @@ export function loopFoldable(loop: Loop): boolean {
 	return loop.steps.length + countThoughts(loop) >= 2;
 }
 
+export type Language = "zh" | "en";
+export const LOOP_WORDS: Record<Language, { thoughts: string; tools: string }> = { zh: { thoughts: "思考", tools: "工具" }, en: { thoughts: "Thinking", tools: "Tools" } };
+const HAN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const LATIN = /[A-Za-z]/g;
+
+export function scriptVotes(text: string): { han: number; latin: number } {
+	return { han: text.match(HAN)?.length ?? 0, latin: text.match(LATIN)?.length ?? 0 };
+}
+
+export function pinnedLanguage(value: unknown): Language | undefined {
+	return value === "zh" || value === "en" ? value : undefined;
+}
+
 export function runningStep(loop: Loop): LoopStep | undefined {
 	return loop.steps.findLast((step) => step.startedAt !== undefined && step.endedAt === undefined);
 }
@@ -264,10 +277,11 @@ export function loopSpan(loop: Loop, now: number): number | undefined {
 	return first === undefined || last === undefined ? undefined : Math.max(0, last - first);
 }
 
-export function loopOverview(loop: Loop, expanded: boolean, now: number, theme: ThemeLike): string {
+export function loopOverview(loop: Loop, expanded: boolean, now: number, theme: ThemeLike, language: Language): string {
 	const muted = (text: string) => theme.fg("muted", text);
 	const thoughts = countThoughts(loop);
-	const body = thoughts > 0 ? `思考 ×${thoughts} · 工具 ×${loop.steps.length}` : `工具 ×${loop.steps.length}`;
+	const words = LOOP_WORDS[language];
+	const body = thoughts > 0 ? `${words.thoughts} ×${thoughts} · ${words.tools} ×${loop.steps.length}` : `${words.tools} ×${loop.steps.length}`;
 	let progress = muted("…");
 	if (loop.closed) {
 		const span = loopSpan(loop, now);
@@ -305,6 +319,8 @@ export class LoopLog {
 	private carry: string[] = [];
 	private absorbed: WeakSet<object> = new WeakSet();
 	private sealed = new WeakMap<Block, Loop | null>();
+	private votes = { han: 0, latin: 0 };
+	private pinned: () => Language | undefined = () => undefined;
 	private messageAt: number | undefined;
 	private clock: () => number;
 
@@ -470,6 +486,23 @@ export class LoopLog {
 		return this.current;
 	}
 
+	override(spy: () => Language | undefined) {
+		this.pinned = spy;
+	}
+
+	hear(message: unknown): void {
+		for (const block of blocks(message)) {
+			if (block?.type !== "text" || typeof block.text !== "string") continue;
+			const votes = scriptVotes(block.text);
+			this.votes.han += votes.han;
+			this.votes.latin += votes.latin;
+		}
+	}
+
+	language(): Language {
+		return this.pinned() ?? (this.votes.han > this.votes.latin ? "zh" : "en");
+	}
+
 	settle(): Loop[] {
 		const touched: Loop[] = [];
 		const stale = [...this.pending];
@@ -517,6 +550,7 @@ export class LoopLog {
 		this.messageAt = undefined;
 		this.absorbed = new WeakSet<object>();
 		this.sealed = new WeakMap();
+		this.votes = { han: 0, latin: 0 };
 		for (const entry of entries) this.replay(entry);
 		this.breakOff();
 		this.messageAt = undefined;
@@ -531,7 +565,10 @@ export class LoopLog {
 		if (message.role === "assistant") {
 			if (!Number.isNaN(at)) this.messageAt = at;
 			this.message(message);
-		} else if (message.role === "user") this.breakOff();
+		} else if (message.role === "user") {
+			this.breakOff();
+			this.hear(message);
+		}
 		else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
 			const step = this.steps.get(message.toolCallId);
 			if (!step || Number.isNaN(at)) return;
@@ -693,7 +730,7 @@ export function createQuietRenderers(toolName: string, base: ToolRenderers | und
 	};
 	const headRows = (step: LoopStep, theme: Theme): Row[] => {
 		const rows: Row[] = [];
-		if (step === loop?.log.firstOwned(step.loop)) rows.push({ text: loopOverview(step.loop, true, loop.now(), theme), act: step.loop.flip });
+		if (step === loop?.log.firstOwned(step.loop)) rows.push({ text: loopOverview(step.loop, true, loop.now(), theme, loop.log.language()), act: step.loop.flip });
 		pushParagraphs(rows, step.above, step.openAbove, (index) => segmentFlip(step, "above", index), tint(theme));
 		return rows;
 	};
@@ -710,7 +747,7 @@ export function createQuietRenderers(toolName: string, base: ToolRenderers | und
 			if (mode === "hidden") return blank(context);
 			if (step && loop && mode === "overview") {
 				const target = row(context.lastComponent);
-				target.setRows([{ text: loopOverview(step.loop, false, loop.now(), theme), act: step.loop.flip }], context.outputPad);
+				target.setRows([{ text: loopOverview(step.loop, false, loop.now(), theme, loop.log.language()), act: step.loop.flip }], context.outputPad);
 				return target;
 			}
 			if (context.expanded) {
@@ -786,6 +823,7 @@ function disarmTicker() {
 
 export function wireLoop(pi: Host, clock: () => number = Date.now): LoopAccess {
 	const log = new LoopLog(clock);
+	log.override(() => pinnedLanguage((pi.getSettings?.() as { quietTui?: { language?: unknown } } | undefined)?.quietTui?.language));
 	const loop: LoopAccess = { log, folding: () => hidesThinking(pi), forceOpen: () => liveView()?.getToolsExpanded?.() === true, now: clock };
 	const redraw = (loops: readonly Loop[]) => {
 		for (const group of loops) log.refresh(group);
@@ -813,7 +851,9 @@ export function wireLoop(pi: Host, clock: () => number = Date.now): LoopAccess {
 	};
 	if (typeof pi.on !== "function") return loop;
 	pi.on("message_start", (event) => {
-		if (event.message.role === "user") log.refresh(log.breakOff());
+		if (event.message.role !== "user") return;
+		log.hear(event.message);
+		log.refresh(log.breakOff());
 	});
 	pi.on("message_update", (event) => {
 		if (event.message.role === "assistant") redraw(log.calls(event.message));

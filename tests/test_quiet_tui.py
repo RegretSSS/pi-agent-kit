@@ -94,8 +94,14 @@ def test_loop_passages_are_trimmed_capped_and_typed():
 def test_loop_overview_counts_thoughts_tools_failures_and_span():
     loop = pure()["loop"]
     assert loop["counts"] == [3, 1, True, 62000]
-    assert loop["overview"] == ["▸ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1", "▾ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1"]
-    assert loop["live"] == ["▸ 工具 ×1 · …", "▸ 工具 ×1 · bash 1.5s"]
+    assert loop["overview"] == ["▸ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1", "▾ Thinking ×3 · Tools ×2 · 1m 2s ✗ 1"]
+    assert loop["live"] == ["▸ 工具 ×1 · …", "▸ Tools ×1 · bash 1.5s"]
+
+
+def test_script_votes_and_pinned_language():
+    out = pure()
+    assert out["votes"] == [{"han": 5, "latin": 6}, {"han": 9, "latin": 0}, {"han": 0, "latin": 0}, {"han": 0, "latin": 0}]
+    assert out["pinned"] == ["en", "zh", None, None]
 
 
 def test_rendered_row_maps_every_rendered_line_to_its_row_and_never_throws():
@@ -142,6 +148,8 @@ class TestLoopFold:
             ("streamed-tail-blind", mutated("\t\t\t\tthis.touch(touched, open);\n", ""), ["封口后的概览给总时长"]),
             ("re-seal", mutated("\t\tif (this.sealed.has(block)) return undefined;\n", ""), ["文本后的调用与后续调用同组"]),
             ("sealed-blind", mutated("return this.sealed.get(block) ?? this.seal(block) ?? this.recent;", "return this.seal(block) ?? this.recent;"), ["文本后的调用与后续调用同组", "一条消息里第二段文本各自封口"]),
+            ("words-shared", mutated('en: { thoughts: "Thinking", tools: "Tools" }', 'en: { thoughts: "思考", tools: "工具" }'), ["英文提问时概览用英文", "reload 重建后按分支里的提问语言"]),
+            ("votes-blind", mutated('return this.pinned() ?? (this.votes.han > this.votes.latin ? "zh" : "en");', 'return this.pinned() ?? "zh";'), ["英文提问时概览用英文"]),
             ("adopt-cross-turn", mutated("\t\tconst loop = this.close();\n\t\tthis.recent = undefined;\n", "\t\tconst loop = this.close();\n"), ["跨轮的回答前思考不并进上一轮的循环"]),
             ("reload-blind", mutated("\t\tthis.messageAt = undefined;\n\t\tfor (const invalidate of waiting) invalidate();", "\t\tthis.messageAt = undefined;"), ["session_start 重建后的概览"]),
             ("seconds-frozen", mutated("log.lastOwned(log.currentLoop())?.invalidate?.();\n", ""), ["自带渲染器的工具在跑时概览每秒刷新并点名"]),

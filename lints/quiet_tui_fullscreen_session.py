@@ -161,20 +161,20 @@ def fullscreen_session(pi: str, server: ThreadingHTTPServer, work: Path, package
             return [f"全屏实例里脚本化会话没有跑完;输出末尾: {terminal.text()[-500:]!r}"]
         folded = terminal.text()
         problems = []
-        if "▸ 思考 ×" not in folded:
+        if "▸ Thinking ×" not in folded:
             problems.append(f"全屏实例里没有出现循环概览行: {folded[-700:]!r}")
         if "Thinking..." in folded:
             problems.append("全屏实例里仍然画了 Thinking... 标签行——思考标签没被设空(ctx 只在事件处理器的第二个参数里)")
         if "OUT_ONE" in folded:
             problems.append("折叠态下工具输出铺在了屏幕上")
-        for needle in ("▸ 思考 ×1 · 工具 ×2", "▸ 思考 ×2 · 工具 ×2"):
+        for needle in ("▸ Thinking ×1 · Tools ×2", "▸ Thinking ×2 · Tools ×2"):
             if needle not in folded:
                 problems.append(f"同一段正文只该封口一次,正文后的调用要并进后一组:应出现 {needle!r}(pi-aicontest 那种连续两个概览就是这个没守住);输出末尾: {folded[-300:]!r}")
         opened_row = None
         for row in range(3, 40):
             terminal.click(row)
             time.sleep(0.5)
-            if "▾ 思考 ×" in terminal.text()[len(folded):]:
+            if "▾ Thinking ×" in terminal.text()[len(folded):]:
                 opened_row = row
                 break
         if opened_row is None:
@@ -202,7 +202,7 @@ def fullscreen_session(pi: str, server: ThreadingHTTPServer, work: Path, package
         before = len(terminal.text())
         terminal.click(opened_row)
         time.sleep(0.5)
-        if "▸ 思考 ×" not in terminal.text()[before:]:
+        if "▸ Thinking ×" not in terminal.text()[before:]:
             problems.append("再点一次概览位置应收起循环")
         return problems
     finally:
