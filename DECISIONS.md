@@ -398,3 +398,9 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D42-9 踩的坑**:合成会话里 assistant 消息不带 `usage` 时 pi 启动就崩(`reading 'input'`),夹具要像真的;`BaseHTTPRequestHandler` 自带实例属性 `command`(HTTP 方法),类属性同名会被盖掉;两次探针共用一个会话文件时,上一次留在上下文里的同名工具调用会被网关当成本轮的,工具调用 id 要按运行区分;对照与实验要在同一延迟下量(不裁剪的那次等 20 秒后自己也从 401MB 回落到 271MB)。
 - **D42-10 修 D42-5 的缺陷(同日,部署后复核时发现)**:第一版把检查点放进 `globalThis` 上的匿名 `Set`,闭包里捕获工厂级的 `pi.appendEntry`。实读 dist 加真实 pi 的 RPC 探针证实:pi 在换会话(`/new`、`/fork`、`/switch`)和 `/reload` 时都会**重新执行扩展工厂并作废旧实例**——`AgentSession.dispose()` → `runner.invalidate()` 置位后没有任何地方清除,旧 `pi.appendEntry` 一调就抛「This extension ctx is stale after session replacement or reload」。旧实例的闭包留在 `globalThis` 的表里先于新实例执行,一旦需要落快照就抛错,`trimSession` 的 `catch` 静默放弃:探针里注册表 2 项、切到大会话后 9622 条一条没裁、没有任何提示。修法三件:检查点签名改为接收 session-trim 用自己当岗 `pi` 构造的 `append`(闭包不再捕获 `pi`;也试过让检查点直接 `ctx.sessionManager.appendCustomEntry`,真实 pi 上运行时可行,但类型是只读且违反写入口规则,弃用);注册表改为按名 `Map`,新实例同名注册即顶掉旧闭包;todo 在 `session_start` 注册、`session_shutdown` 注销;检查点失败必须 `notify` 告警。守卫见 D42-7(驱动的 `replaced`/`unloaded` 两个子场景 + 新 E2E + 5 条变异)。
 - **D42-11 由此得到的通则**:扩展实例不跨会话时代存活——`globalThis` 上的任何注册表/缓存都要按所有者名字索引并在 `session_shutdown` 注销,闭包不得捕获工厂级 `pi` 留到以后用;需要延后落条目的,由调度方在调用时用自己在岗的 `pi.appendEntry` 构造写入函数传进来(事件处理器当场的 `ctx` 上没有 `appendEntry`/`sendMessage`,那是命令上下文才有的)。
+
+## D43(context-gauge 不再自绘状态栏,2026-11-30,用户「我觉得pi最下面我们新增的那一行状态栏可以去掉了，pi原本的那套就很好用。」)
+
+- **D43-1 决定**:删掉 `ctx.ui.setStatus("context-gauge", …)` 的两处调用(工具结果后与 turn_end),底部的「ctx N% 已用/窗口 | 时钟」那一行不再出现;pi 原生 footer(上下行 token、缓存命中、上下文占比、模型)足够。`1 running agent` 那段来自 pi-subagents kit,不在本仓范围,子代理在跑时仍会单独出现。
+- **D43-2 保留的部分**:工具结果里附加给模型看的水位行(`gaugeLine`)不动——它服务的是没有界面的 `-p`/子代理模式与模型自主择时压缩(D10),与状态栏是两件事;`clockLine` 仍被它使用。
+- **D43-3 守卫**:`tests/test_context_gauge.py::test_no_status_line_of_our_own`——有界面、各水位档、turn_end 都触发一遍,断言一次 `setStatus` 都没有。

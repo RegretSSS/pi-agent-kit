@@ -28,7 +28,7 @@ if (scenario === "line") {
 			continue;
 		}
 		if (step.turnEnd) {
-			await handlers["turn_end"]({ type: "turn_end", turnIndex: turn, timestamp: 0 }, step.ctx ?? { hasUI: false });
+			await handlers["turn_end"]?.({ type: "turn_end", turnIndex: turn, timestamp: 0 }, step.ctx ?? { hasUI: true });
 			continue;
 		}
 		const ctx = {

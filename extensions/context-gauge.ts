@@ -57,12 +57,6 @@ export default async function (pi: ExtensionAPI) {
 	pi.on("tool_result", async (event, ctx) => {
 		const usage = ctx.getContextUsage();
 		if (!usage || usage.tokens == null) return;
-		if (ctx.hasUI) {
-			ctx.ui.setStatus(
-				"context-gauge",
-				`ctx ${usage.percent == null ? "?" : Math.round(usage.percent)}% ${formatTokens(usage.tokens)}/${formatTokens(usage.contextWindow)} | ${clockLine()}`,
-			);
-		}
 		const nowMs = Date.now();
 		const gate = shouldReport(usage.tokens, usage.contextWindow, lastReportAt, lastTier, lastBucket, nowMs);
 		if (!gate.report) return;
@@ -73,13 +67,5 @@ export default async function (pi: ExtensionAPI) {
 		return event.structuredContent === undefined
 			? { content: appended }
 			: { content: appended, structuredContent: event.structuredContent };
-	});
-	pi.on("turn_end", async (_event, ctx) => {
-		if (!ctx.hasUI) return;
-		const usage = ctx.getContextUsage();
-		ctx.ui.setStatus(
-			"context-gauge",
-			usage && usage.percent !== null ? `ctx ${Math.round(usage.percent)}% ${formatTokens(usage.tokens ?? 0)}/${formatTokens(usage.contextWindow)} | ${clockLine()}` : undefined,
-		);
 	});
 }
