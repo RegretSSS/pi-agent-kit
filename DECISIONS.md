@@ -365,3 +365,14 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D39-6 守卫**:①E2E `lints/thinking_effort_wire`(真实 pi + 抓包假网关 + 仿 magpie 形状的合成 models.json,六个情形约 3.6 秒):不带扩展时 max 与 high 同为 16384(钉住 pi 的前提)、带扩展 max 改发 effort、high/low/off 与 openai 路原样;②`tests/test_thinking_effort.py` 纯函数与接线(当前模型缺失、请求模型不符、自定义预算、已是 adaptive、无 display 等);③变异五条:model-blind、budget-blind、type-inverted、level-gate、budget-shape 必须各自变红。
 - **D39-7 真机验证**:真实 pi 带扩展、用本机真实配置打 magpie(`--no-session`):选 max → magpie 用量日志记 `effort=max`(200);选 high → 仍记 high。openai 路未打真实请求(按量计费),只由对线 lint 证明 pi 发出的已是 `reasoning_effort: "max"`。
 - **D39-8 边界**:`max_tokens` 很小导致预算被夹掉时预算对不上,不改写(退回今天的 high);子会话各有自己的扩展实例与档位,不受父会话影响;`/reload` 会重新扫描扩展目录,新文件即被加载。
+
+## D40(quiet-tui 同一段正文被反复当成切点,2026-11-30,用户「你看看pi-aicontest，现在正确收拢了，但是还是会有思考n工具n 思考m工具m这种连续但仍拆开的，是什么导致的」)
+
+- **D40-1 现象**:aicontest 的会话里连续出现两个概览(`▸ 思考 ×1 · 工具 ×1` 紧跟 `▸ 思考 ×2 · 工具 ×3`),中间没有正文;展开后「I forgot the `path` parameter」那段思考挂在它后面那次 write 的下方。
+- **D40-2 根因**:模型在一条消息里「思考 → 说一句 → 调工具」(会话 57882:`think | text「上一次写入漏了路径参数…重写。」| write`,其后 57884/57886/57888 是 think+bash、think+bash、bash)。`LoopLog.calls()` 在每次 `message_update` 都重扫整条部分消息:正文首次出现时把前一组封口(对),其后的工具调用登记进新组之后,参数流式更新的后续重扫又扫到同一段正文,把刚开的新组再切掉——正文后面那个工具被单独成组,后面的调用另起一组。`message()`(message_end)重放时按「此刻的 recent」挂思考,文本前那段思考就落到了文本后面那个工具下方;而 `/reload` 后的重建只走 `message()`,结果又是对的——流式与重放不一致。
+- **D40-3 pi 前提(dist 实读)**:`message_update` 的 message 是 `{...partialMessage}` 浅拷贝(对象每次不同),但 `content` 数组与块对象是同一批引用;message_end 的 finalMessage 就是同一个对象。文本块的对象身份在流式期间与 message_end 都稳定。
+- **D40-4 修法**:登记表用 `WeakMap<文本块, 它封掉的那一组 | null>` 记账。`seal(block)`:第一次见到这段正文才 `cut()`,并记下封掉的是哪一组,之后再见一律不动。`message()` 遇到正文时向 `groupBefore(block)` 要「这段正文之前的那一组」:已记过的取记录(一条消息里有两段正文时,第二段封掉的不一定是 recent),没记过的现封。文本前的思考挂到那一组最后一个工具下方。删掉 `settlePassages`。`rebuild` 时清空记账(重放用的是同一批块对象)。
+- **D40-5 顺手收紧**:用户发话(`breakOff`)之后不再保留 recent——此前新一轮「思考 → 直接回答」会把答案前的思考挂到上一轮最后一个工具下方,上一轮的概览凭空多一次思考。回合结束(`settle`)只封口、不清 recent,与重建路径一致(重建里没有回合边界,只有用户消息)。
+- **D40-6 结果**:正文是分界——正文前的思考归前一组,正文后的调用与其后不带正文的调用同组;aicontest 那段变成「前一组 / 正文 / `▸ 思考 ×2 · 工具 ×4`」。模型「每句正文后面只调一次工具」时每次调用仍各成一组(D37-8 的边界不变):那种组只有一个工具、没有思考,本来就不折。
+- **D40-7 守卫**:①behavioral `lints/quiet_tui_loop_fold` 剧本新增「思考→工具 ‖ 思考→正文→写 ‖ 思考→工具 ‖ 思考→正文→写→思考→正文→工具 ‖ 新一轮思考→正文」,逐步快照前一组计数、后一组并组、两段正文各自封口、展开后思考的位置、跨轮回答不改上一轮,并把同一段历史喂给 reload 重建逐项对照(流式 = 重放);旧版扩展被报 16 条。②E2E `lints/quiet_tui_fullscreen_session` 的脚本化模型改成三轮,第二轮在思考与工具调用之间夹一句正文,断言输出流里出现 `▸ 思考 ×1 · 工具 ×2` 与 `▸ 思考 ×2 · 工具 ×2`;旧版扩展下两条都红。③变异四条必须各自变红:`re-seal`(去掉「已封过」的判断)、`sealed-blind`(不认记账、只看 recent)、`adopt-cross-turn`(发话后仍保留 recent)、`streamed-tail-blind`(文本分支不重绘);`tail-dropped` 换到新锚点。
+- **D40-8 部署与回退**:同 D37-9;部署前版本备份在 `~/.pi/agent/backup/20261130-122214/quiet-tui.ts`(= d81c847),回退 = cp 回去 + `/reload`。

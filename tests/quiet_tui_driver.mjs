@@ -432,6 +432,60 @@ async function fold(quiet, kit, spec) {
 	T10.click(2);
 	out.longOpen = T10.snapshot();
 	out.longSwept = h.sweep(T10);
+	h.settle();
+	h.ask("边做边说");
+	const lead = [thinking("先看一眼现状"), call("t11", "bash", { command: "echo eleven" })];
+	h.stream(lead);
+	const T11 = h.row("t11", "bash", lead[1].arguments);
+	T11.begin();
+	const leadMessage = h.finish(lead);
+	h.begin("t11", "bash");
+	h.done("t11");
+	T11.finish("eleven");
+	const narrated = [thinking("漏了路径参数"), said("上一次写入漏了路径,重写。"), call("t12", "write", { path: "/home/remedy/workspace/x.ts", content: "x" })];
+	h.stream(narrated.slice(0, 2));
+	h.stream(narrated);
+	const T12 = h.row("t12", "write", narrated[2].arguments);
+	T12.begin();
+	const narratedMessage = h.finish(narrated);
+	h.begin("t12", "write");
+	h.done("t12");
+	T12.finish("ok");
+	const more = [thinking("接着检查一遍"), call("t13", "bash", { command: "echo thirteen" })];
+	h.stream(more);
+	const T13 = h.row("t13", "bash", more[1].arguments);
+	T13.begin();
+	const moreMessage = h.finish(more);
+	h.begin("t13", "bash");
+	h.done("t13");
+	T13.finish("thirteen");
+	const twice = [thinking("换第二个文件"), said("第二个文件也漏了。"), call("t14", "write", { path: "/home/remedy/workspace/y.ts", content: "y" }), thinking("顺手跑一下测试"), said("再跑一遍测试。"), call("t15", "bash", { command: "echo fifteen" })];
+	h.stream(twice.slice(0, 2));
+	h.stream(twice.slice(0, 4));
+	h.stream(twice);
+	const T14 = h.row("t14", "write", twice[2].arguments);
+	T14.begin();
+	const T15 = h.row("t15", "bash", twice[5].arguments);
+	T15.begin();
+	const twiceMessage = h.finish(twice);
+	h.begin("t14", "write");
+	h.begin("t15", "bash");
+	h.done("t14");
+	T14.finish("ok");
+	h.done("t15");
+	T15.finish("fifteen");
+	const narratedRows = () => ({ lead: T11.snapshot(), mid: T12.snapshot(), tail: T13.snapshot(), fourth: T14.snapshot(), last: T15.snapshot() });
+	out.narrated = narratedRows();
+	T13.click(1);
+	out.narratedOpen = narratedRows();
+	T11.click(1);
+	out.narratedLeadOpen = T11.snapshot();
+	h.settle();
+	h.ask("只回答");
+	const plain = [thinking("这一问不用调工具"), said("答完了")];
+	h.stream(plain);
+	const plainMessage = h.finish(plain);
+	out.crossTurn = narratedRows();
 	shell.branch = [
 		{ timestamp: "2026-11-29T10:00:00.000Z", message: { role: "user", content: [said("看看仓库")] } },
 		{ timestamp: "2026-11-29T10:00:10.000Z", message: firstMessage },
@@ -439,6 +493,18 @@ async function fold(quiet, kit, spec) {
 		{ timestamp: "2026-11-29T10:00:40.000Z", message: secondMessage },
 		{ timestamp: "2026-11-29T10:01:12.000Z", message: { role: "toolResult", toolCallId: "t2", isError: true } },
 		{ timestamp: "2026-11-29T10:01:20.000Z", message: thirdMessage },
+		{ timestamp: "2026-11-29T10:02:00.000Z", message: { role: "user", content: [said("边做边说")] } },
+		{ timestamp: "2026-11-29T10:02:10.000Z", message: leadMessage },
+		{ timestamp: "2026-11-29T10:02:12.000Z", message: { role: "toolResult", toolCallId: "t11", isError: false } },
+		{ timestamp: "2026-11-29T10:02:20.000Z", message: narratedMessage },
+		{ timestamp: "2026-11-29T10:02:22.000Z", message: { role: "toolResult", toolCallId: "t12", isError: false } },
+		{ timestamp: "2026-11-29T10:02:30.000Z", message: moreMessage },
+		{ timestamp: "2026-11-29T10:02:32.000Z", message: { role: "toolResult", toolCallId: "t13", isError: false } },
+		{ timestamp: "2026-11-29T10:02:40.000Z", message: twiceMessage },
+		{ timestamp: "2026-11-29T10:02:42.000Z", message: { role: "toolResult", toolCallId: "t14", isError: false } },
+		{ timestamp: "2026-11-29T10:02:43.000Z", message: { role: "toolResult", toolCallId: "t15", isError: false } },
+		{ timestamp: "2026-11-29T10:02:50.000Z", message: { role: "user", content: [said("只回答")] } },
+		{ timestamp: "2026-11-29T10:03:00.000Z", message: plainMessage },
 	];
 	const freshShell = { ...shell, settings: { ...shell.settings }, labels: [], input: null, branch: [...shell.branch] };
 	const fresh = harness(quiet, kit, freshShell, clock);
@@ -448,10 +514,26 @@ async function fold(quiet, kit, spec) {
 	const R2 = fresh.row("t2", "read", second[1].arguments);
 	R2.begin();
 	R2.finish("cat: /none: No such file or directory\nExit code: 1", true);
+	const Q1 = fresh.row("t11", "bash", lead[1].arguments);
+	Q1.begin();
+	Q1.finish("eleven");
+	const Q2 = fresh.row("t12", "write", narrated[2].arguments);
+	Q2.begin();
+	Q2.finish("ok");
+	const Q3 = fresh.row("t13", "bash", more[1].arguments);
+	Q3.begin();
+	Q3.finish("thirteen");
+	const Q4 = fresh.row("t14", "write", twice[2].arguments);
+	Q4.begin();
+	Q4.finish("ok");
+	const Q5 = fresh.row("t15", "bash", twice[5].arguments);
+	Q5.begin();
+	Q5.finish("fifteen");
 	out.beforeReload = fresh.both(R1, R2);
 	fresh.emit("session_start", { type: "session_start", reason: "reload" });
 	out.rebuilt = fresh.both(R1, R2);
-	out.swept = fresh.sweep(R1, R2);
+	out.narratedRebuilt = { lead: Q1.snapshot(), mid: Q2.snapshot(), tail: Q3.snapshot(), fourth: Q4.snapshot(), last: Q5.snapshot() };
+	out.swept = fresh.sweep(R1, R2, Q1, Q3);
 	const { AssistantMessageComponent } = await loadPiModule("dist/modes/interactive/components/assistant-message.js");
 	const premise = (label) => new AssistantMessageComponent({ role: "assistant", content: [thinking("一段思考"), said("正文")], stopReason: "stop" }, true, undefined, label, 1, []).render(100).filter((line) => line.trim()).length;
 	out.piPremise = { blank: premise(""), labelled: premise("Thinking...") };

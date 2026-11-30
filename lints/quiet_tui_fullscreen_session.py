@@ -20,11 +20,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "quiet_tui_fullscreen_session"
 PROVIDER = "quiettuifull"
-COMMANDS = ["printf 'OUT_ONE\\n'; exit 0", "printf 'OUT_TWO\\n'; exit 3"]
+COMMANDS = ["printf 'OUT_ONE\\n'; exit 0", "printf 'OUT_TWO\\n'; exit 3", "printf 'OUT_THREE\\n'; exit 0"]
 FINAL = "QUIET_TUI_FULLSCREEN_DONE"
 PASSAGE_HEAD = "先看第一段输出"
 PASSAGE_BODY = "看完输出再决定下一步"
-THINKING = [f"{PASSAGE_HEAD}\n\n{PASSAGE_BODY}", "上一条失败了,换个办法", "信息够了,可以回答"]
+NARRATION = "第一条看完了,说一句再跑下一条"
+THINKING = [f"{PASSAGE_HEAD}\n\n{PASSAGE_BODY}", "第一条跑完了,接着跑下一条", "信息够了,可以回答"]
 COLUMNS, LINES = 150, 45
 VISIBLE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2A-Z]")
 
@@ -64,8 +65,10 @@ class ScriptedModel(BaseHTTPRequestHandler):
         if step >= len(COMMANDS):
             deltas, finish = [{"role": "assistant", "content": "", "reasoning_content": THINKING[-1]}, {"role": "assistant", "content": FINAL}], "stop"
         else:
-            deltas = [
-                {"role": "assistant", "content": "", "reasoning_content": THINKING[step]},
+            deltas = [{"role": "assistant", "content": "", "reasoning_content": THINKING[step]}]
+            if step == 1:
+                deltas.append({"role": "assistant", "content": NARRATION})
+            deltas += [
                 {"tool_calls": [{"index": 0, "id": f"call_{step + 1}", "type": "function", "function": {"name": "bash", "arguments": ""}}]},
                 {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps({"command": COMMANDS[step]})}}]},
             ]
@@ -164,6 +167,9 @@ def fullscreen_session(pi: str, server: ThreadingHTTPServer, work: Path, package
             problems.append("全屏实例里仍然画了 Thinking... 标签行——思考标签没被设空(ctx 只在事件处理器的第二个参数里)")
         if "OUT_ONE" in folded:
             problems.append("折叠态下工具输出铺在了屏幕上")
+        for needle in ("▸ 思考 ×1 · 工具 ×2", "▸ 思考 ×2 · 工具 ×2"):
+            if needle not in folded:
+                problems.append(f"同一段正文只该封口一次,正文后的调用要并进后一组:应出现 {needle!r}(pi-aicontest 那种连续两个概览就是这个没守住);输出末尾: {folded[-300:]!r}")
         opened_row = None
         for row in range(3, 40):
             terminal.click(row)

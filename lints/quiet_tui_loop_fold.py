@@ -130,6 +130,27 @@ def check(fold: dict, tickled: bool = True) -> list[str]:
     today("扩展刚加载、还没收到 session_start", pair["beforeReload"][0], "$ sleep 4; echo X; exit 5 ✓ 1.2s")
     want("session_start 重建后前行让位", pair["rebuilt"][0], 0)
     want("session_start 重建后的概览", pair["rebuilt"][1], 2, "▸ 思考 ×3 · 工具 ×2 · 1m 2s ✗ 1")
+    narrated = fold["narrated"]
+    want("文本前的那一组收下文本前的思考", narrated["lead"], 2, "▸ 思考 ×2 · 工具 ×1")
+    want("文本后的首个工具不单独成组", narrated["mid"], 0)
+    want("文本后的调用与后续调用同组", narrated["tail"], 2, "▸ 思考 ×2 · 工具 ×2")
+    want("一条消息里第二段文本各自封口", narrated["fourth"], 2, "▸ 思考 ×1 · 工具 ×1")
+    today("两段文本之后的单个工具不折叠", narrated["last"], "$ echo fifteen ✓ 1.2s")
+    opened = fold["narratedOpen"]
+    want("展开文本后的组", opened["mid"], 3, "▾ 思考 ×2 · 工具 ×2", "write ~/workspace/x.ts ✓ 1.2s")
+    want("展开后组内后一个工具带着自己的思考", opened["tail"], 4, "▸ 接着检查一遍", "$ echo thirteen ✓ 1.2s", "▸ 换第二个文件")
+    want("展开一组不动另一组", opened["lead"], 2, "▸ 思考 ×2 · 工具 ×1")
+    want("文本前的思考挂在它之前最后一个工具下方", fold["narratedLeadOpen"], 5, "▾ 思考 ×2 · 工具 ×1", "▸ 先看一眼现状", "$ echo eleven ✓ 1.2s", "▸ 漏了路径参数")
+    across = fold["crossTurn"]
+    want("跨轮的回答不改上一轮的组首", across["lead"], 5, "▾ 思考 ×2 · 工具 ×1")
+    want("跨轮的回答不改上一轮的组尾", across["tail"], 4, "▸ 换第二个文件")
+    today("跨轮的回答前思考不并进上一轮的循环", across["last"], "$ echo fifteen ✓ 1.2s")
+    rebuilt = fold["narratedRebuilt"]
+    want("重建:文本前的那一组", rebuilt["lead"], 2, "▸ 思考 ×2 · 工具 ×1 · 2.0s")
+    want("重建:文本后的首个工具不单独成组", rebuilt["mid"], 0)
+    want("重建:文本后的调用与后续调用同组", rebuilt["tail"], 2, "▸ 思考 ×2 · 工具 ×2 · 12.0s")
+    want("重建:第二段文本各自封口", rebuilt["fourth"], 2, "▸ 思考 ×1 · 工具 ×1 · 2.0s")
+    today("重建:两段文本之后的单个工具不折叠", rebuilt["last"], "$ echo fifteen ✓ 1.2s")
     if fold["labels"] != ["", ""]:
         problems.append(f"session_start 时应把隐藏思考的标签设空(pi 在 reload 和会话切换前会恢复默认;ctx 只在事件处理器的第二个参数里): {fold['labels']}")
     if not fold["piPremise"]["blank"] < fold["piPremise"]["labelled"]:
@@ -155,5 +176,5 @@ if __name__ == "__main__":
         sys.exit(1)
     for item in found:
         print(f"{NAME}: {item}")
-    print(f"{NAME}: ok(思考+工具循环折成一行,点击展开;每秒刷新运行时长;鼠标点遍每一行都命中所属行、不抛)" if not found else "")
+    print(f"{NAME}: ok(思考+工具循环折成一行,点击展开;文本是分界、同一段只封口一次;每秒刷新运行时长;鼠标点遍每一行都命中所属行、不抛)" if not found else "")
     sys.exit(1 if found else 0)

@@ -304,6 +304,7 @@ export class LoopLog {
 	private recent: Loop | undefined;
 	private carry: string[] = [];
 	private absorbed: WeakSet<object> = new WeakSet();
+	private sealed = new WeakMap<Block, Loop | null>();
 	private messageAt: number | undefined;
 	private clock: () => number;
 
@@ -376,7 +377,7 @@ export class LoopLog {
 	calls(message: unknown): Loop[] {
 		const touched: Loop[] = [];
 		for (const block of blocks(message)) {
-			if (speaks(block)) this.touch(touched, this.cut());
+			if (speaks(block)) this.touch(touched, this.seal(block));
 			else if (block?.type === "toolCall" && typeof block.id === "string" && !this.steps.has(block.id)) this.touch(touched, this.step(block.id, String(block.name ?? "")).loop);
 		}
 		return touched;
@@ -400,9 +401,10 @@ export class LoopLog {
 				called.push(step);
 				this.touch(touched, step.loop);
 			} else if (speaks(block)) {
-				this.settlePassages(pending);
+				const open = this.groupBefore(block);
+				open?.steps.at(-1)?.below.push(...pending.map(toPassage));
 				pending = [];
-				this.touch(touched, this.cut() ?? this.recent);
+				this.touch(touched, open);
 			}
 		}
 		this.carry = pending;
@@ -413,10 +415,15 @@ export class LoopLog {
 		return touched;
 	}
 
-	private settlePassages(pending: string[]) {
-		if (pending.length === 0) return;
-		const last = (this.current ?? this.recent)?.steps.at(-1);
-		if (last) last.below.push(...pending.map(toPassage));
+	private seal(block: Block): Loop | undefined {
+		if (this.sealed.has(block)) return undefined;
+		const loop = this.cut();
+		this.sealed.set(block, loop ?? null);
+		return loop;
+	}
+
+	private groupBefore(block: Block): Loop | undefined {
+		return this.sealed.get(block) ?? this.seal(block) ?? this.recent;
 	}
 
 	cut(): Loop | undefined {
@@ -429,6 +436,12 @@ export class LoopLog {
 	}
 
 	breakOff(): Loop | undefined {
+		const loop = this.close();
+		this.recent = undefined;
+		return loop;
+	}
+
+	private close(): Loop | undefined {
 		this.carry = [];
 		return this.cut();
 	}
@@ -468,7 +481,7 @@ export class LoopLog {
 			step.isError = true;
 			if (!touched.includes(step.loop)) touched.push(step.loop);
 		}
-		const loop = this.breakOff();
+		const loop = this.close();
 		if (loop && !touched.includes(loop)) touched.push(loop);
 		return touched;
 	}
@@ -503,6 +516,7 @@ export class LoopLog {
 		this.carry = [];
 		this.messageAt = undefined;
 		this.absorbed = new WeakSet<object>();
+		this.sealed = new WeakMap();
 		for (const entry of entries) this.replay(entry);
 		this.breakOff();
 		this.messageAt = undefined;
