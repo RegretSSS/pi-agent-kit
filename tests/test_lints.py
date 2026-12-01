@@ -392,3 +392,46 @@ class TestCommitMsgGuardLive:
         monkeypatch.setattr(mod, "LOCAL", local)
         monkeypatch.setattr(mod, "effective_dir", lambda: tmp_path / "empty")
         assert mod.main() == 1
+
+
+class TestTaskPruneCommitsViaTurnEndDrafts:
+    def test_repo_source_passes(self) -> None:
+        mod = load("task_prune_commits_via_turn_end_drafts")
+        assert mod.violations((REPO / "extensions" / "task-prune.ts").read_text()) == []
+
+    def test_each_regression_flagged(self) -> None:
+        mod = load("task_prune_commits_via_turn_end_drafts")
+        source = (REPO / "extensions" / "task-prune.ts").read_text()
+        head = "return { entries: [...event.entries, "
+        assert [v.split("——")[0] for v in mod.violations(source.replace(head, "return { entries: ["))] == ["turn_end 没有带回 event.entries"]
+        assert [v.split("——")[0] for v in mod.violations(source.replace("evaluation.text)] };", "evaluation.text)], continue: true };"))] == ["turn_end 返回 continue"]
+        assert [v.split("——")[0] for v in mod.violations(source.replace("if (!policy.enabled || compacting) return;", "if (!policy.enabled) return;"))] == ["turn_end 未经 compacting 闸"]
+        direct = source.replace("return { entries: [...event.entries, ...draftsFor(evaluation.record, last, rolled, evaluation.text)] };", 'for (const draft of draftsFor(evaluation.record, last, rolled, evaluation.text)) if (draft.type === "context_edit") ctx.sessionManager.appendContextEdit(draft.targetId, draft.replacement);')
+        assert [v.split("——")[0] for v in mod.violations(direct)] == ["turn_end 没有带回 event.entries", "直接调了 appendContextEdit("]
+        stray = source.replace('pi.on("session_shutdown", async () => publishPresence(token, false));', 'pi.on("session_shutdown", async () => {\n\t\tpublishPresence(token, false);\n\t\treturn { entries: [] };\n\t});')
+        assert [v.split("——")[0] for v in mod.violations(stray)] == ["session_shutdown 处理器也在写 boundary 条目"]
+
+
+class TestTaskPrunePresenceLifecycle:
+    def test_repo_source_passes(self) -> None:
+        mod = load("task_prune_presence_lifecycle")
+        assert mod.violations((REPO / "extensions" / "task-prune.ts").read_text(), (REPO / "extensions" / "todo.ts").read_text()) == []
+
+    def test_each_regression_flagged(self) -> None:
+        mod = load("task_prune_presence_lifecycle")
+        prune = (REPO / "extensions" / "task-prune.ts").read_text()
+        todo = (REPO / "extensions" / "todo.ts").read_text()
+        late = prune.replace("\n\tpublishPresence(token, true);\n", "").replace('pi.on("session_start", async (_event, ctx) => rebuild(ctx));', 'pi.on("session_start", async (_event, ctx) => {\n\t\tpublishPresence(token, true);\n\t\trebuild(ctx);\n\t});')
+        assert late != prune and [v.split("——")[0] for v in mod.violations(late, todo)] == ["在场信号没有在工厂函数体顶层发布"]
+        stuck = prune.replace('pi.on("session_shutdown", async () => publishPresence(token, false));', "")
+        assert [v.split("——")[0] for v in mod.violations(stuck, todo)] == ["session_shutdown 没有撤回在场信号"]
+        always = todo.replace("doneRequirement(completionPolicy(pi.getSettings?.()), taskPrunePresent())", "true")
+        assert [v.split("——")[0] for v in mod.violations(prune, always)] == ["todo 的 done 没有按「在场才要求 completion」判"]
+        ungated = todo.replace("if (required && !given) return fail(", "if (false) return fail(")
+        assert [v.split("——")[0] for v in mod.violations(prune, ungated)] == ["finish 里缺「要求了却没给 completion 就拒收」的闸"]
+
+
+class TestTaskPruneBehavioralReplays:
+    def test_repo_source_passes(self) -> None:
+        assert load("task_prune_evaluation_always_recorded").problems() == []
+        assert load("task_prune_carried_anchor_not_held").problems() == []

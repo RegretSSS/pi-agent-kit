@@ -8,6 +8,7 @@
 - **memory 系统**:`node:sqlite` FTS5 trigram 中文全文检索、双桶 scoped(项目桶按 cwd 映射不进仓/全局桶)、查重闸(规则腔分流到 lints)、增量更新(append 段落/命名小节替换,围栏感知)、项目全量+全局分层索引注入、trigram 自动召回(recall 消息,会话内不重复,compact 后重注入)
 - **tasks 后台任务**:append-only journal 单一真相、跨会话状态增量重放、pid 复用防护(`/proc` starttime)、owner 必收通知
 - **todo**:待办清单,同时刻仅一个 in_progress;done 只留最近 3 条、pending 只留最近 40 条,更旧的自动沉降,完成数是累计值;每条是一行能被标 done 的动作,不是日志;状态逐操作增量落盘(一次操作一条,不再整表重写),旧的整表快照仍可读
+- **task-prune**:任务级上下文剪裁——todo 任务标 done 后,下一次任务开工或登记时把它的过程条目(从 in_progress 调用到 done 结果)从模型视图里确定性剪掉(不调模型;最小净回收 3 万 token,相邻小任务串联凑门槛),换成一条滚动的「任务边界保留段」(任务名、一句完成描述、原始区间、变更清单);产物型调用(write/edit/写盘 bash)及其结果保留,非产物结果置换为占位,用户消息一律不动,原始条目留在会话文件里;todo 的 `done` 在本扩展在场时要求 `completion`(一句话结论,`todo.requireCompletion` 可改);`taskPrune.*` 可调阈值与开关,`/prune` 看暗账(D49;设计见 `docs/task-prune-plan.md`)
 - **compact 闭环**:模型在自然工作边界自主发起压缩(摘要强制携带 `<fold-index>` 索引头,单活代际链,蒸馏并集),压缩完成自动注入 `[compact 完成]` 续作唤醒词(按 fold-index 重定位,willRetry 时不扰)
 - **context-gauge 自主运行监控**:工具结果按需附加水位+时钟行(15min 时间档/5% 水位档/30% 提示 50% 催压缩/50% 后每工具直报);不再自绘 TUI 状态栏,pi 原生 footer 够用——频控对齐 CC gauge_hook
 - **pi-guard**:每条 bash 命令跑在各自的 cgroup scope 里(slice 聚合内存硬顶、禁 swap),对失控的临时脚本判型——空转热循环即停、附证据并删掉它的输出转存件,无界累积被内核终止时在回执里说明,合法大内存与缓慢增长只标注不动;systemd 不可用时降级为仅观测
@@ -53,7 +54,7 @@ git clone https://github.com/RegretSSS/pi-agent-kit ~/.pi-agent-kit
 
 ```
 agents-md/    AGENTS.md 管理节版本化真相
-extensions/   pi 扩展(compact-tool / context-gauge / memory / no-long-sleep / no-rogue-background / pi-guard / quiet-tui / session-trim / tasks / thinking-effort / todo)
+extensions/   pi 扩展(compact-tool / context-gauge / memory / no-long-sleep / no-rogue-background / pi-guard / quiet-tui / session-trim / task-prune / tasks / thinking-effort / todo)
 lints/        机械规则(一规则一文件,run-lints.sh 自动发现)
 package.json / tsconfig.json   类型检查(devDependency typescript;lints/extension_types_check.py 对已装 pi 的声明跑 tsc,D30)
 scripts/      run-lints / enable-gate / sync-mcp / sync-subagents-kit,另有一次性的记忆迁移工具
