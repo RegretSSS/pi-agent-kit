@@ -140,8 +140,10 @@ def lint(pi: str, subagents: Path) -> tuple[list[str], list[int]]:
                 return False
 
             try:
-                time.sleep(2.5)
                 memory_root = home / ".agents" / "memory"
+                deadline = time.time() + 60
+                while time.time() < deadline and proc.poll() is None and index_handles(proc.pid, memory_root) == 0:
+                    time.sleep(0.5)
                 readings.append(index_handles(proc.pid, memory_root))
                 prompt("run the child")
                 time.sleep(3)

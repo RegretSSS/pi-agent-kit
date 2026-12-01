@@ -22,6 +22,7 @@ NAME = "quiet_tui_fullscreen_session"
 PROVIDER = "quiettuifull"
 COMMANDS = ["printf 'OUT_ONE\\n'; exit 0", "printf 'OUT_TWO\\n'; exit 3", "printf 'OUT_THREE\\n'; exit 0"]
 FINAL = "QUIET_TUI_FULLSCREEN_DONE"
+FOOTER = ") scripted"
 PASSAGE_HEAD = "先看第一段输出"
 PASSAGE_BODY = "看完输出再决定下一步"
 NARRATION = "第一条看完了,说一句再跑下一条"
@@ -153,6 +154,8 @@ def fullscreen_session(pi: str, server: ThreadingHTTPServer, work: Path, package
     os.close(follower)
     terminal = Terminal(process.pid, leader)
     try:
+        if not terminal.wait(FOOTER, 90):
+            return [f"全屏实例 90 秒内没有画出底栏;输出末尾: {terminal.text()[-500:]!r}"]
         deadline = time.time() + 30
         while time.time() < deadline and not terminal.settled():
             pass
