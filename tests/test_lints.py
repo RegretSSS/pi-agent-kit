@@ -360,3 +360,35 @@ class TestGithooksSkipIsLoud:
         ]
         for name, hook_pre, hook_post, only, expected in cases:
             assert self.verdicts(mod, tmp_path, name, hook_pre, hook_post, only) == [prefix + item for item in expected], name
+
+
+class TestCommitMsgGuardLive:
+    def test_effective_hook_replays_messages(self, tmp_path) -> None:
+        mod = load("commit_msg_guard_live")
+        hook = tmp_path / "commit-msg"
+        hook.write_text('#!/usr/bin/env bash\nif grep -qiE "co-authored-by:[^<]*claude" "$1"; then exit 1; fi\n')
+        hook.chmod(0o755)
+        assert [mod.exits(hook, message) == 0 for message in mod.REJECTED[:2]] == [False, False]
+        assert all(mod.exits(hook, message) == 0 for message in mod.ACCEPTED)
+
+    def test_blind_hook_flagged(self, tmp_path, monkeypatch) -> None:
+        mod = load("commit_msg_guard_live")
+        monkeypatch.setattr(mod, "ROOT", tmp_path)
+        monkeypatch.setattr(mod, "LOCAL", tmp_path / ".git" / "hooks" / "commit-msg")
+        blind = tmp_path / "blind"
+        blind.mkdir()
+        (blind / "commit-msg").write_text("#!/usr/bin/env bash\nexit 0\n")
+        (blind / "commit-msg").chmod(0o755)
+        monkeypatch.setattr(mod, "effective_dir", lambda: blind)
+        assert mod.main() == 1
+
+    def test_shadowed_local_hook_flagged(self, tmp_path, monkeypatch) -> None:
+        mod = load("commit_msg_guard_live")
+        monkeypatch.setattr(mod, "ROOT", tmp_path)
+        local = tmp_path / ".git" / "hooks" / "commit-msg"
+        local.parent.mkdir(parents=True)
+        local.write_text("#!/usr/bin/env bash\nexit 1\n")
+        local.chmod(0o755)
+        monkeypatch.setattr(mod, "LOCAL", local)
+        monkeypatch.setattr(mod, "effective_dir", lambda: tmp_path / "empty")
+        assert mod.main() == 1

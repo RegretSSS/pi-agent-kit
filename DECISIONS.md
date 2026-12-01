@@ -444,3 +444,11 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D47-4 E2E 的坑**:`-e` 指定的扩展在子会话里是复用父实例的,子会话只重新加载 agent 目录(`~/.pi/agent/extensions/`)里的扩展——所以用 `-e memory.ts` 加 `--no-extensions` 起 pi 测不到这条路径(两版都读 1);要复现真实形态必须把 memory.ts 放进隔离 agent 目录并去掉 `--no-extensions`,让主/子会话各加载一份(旧代码两库主句柄 `[1, 4, 4]`,新代码 `[1, 2, 2]`)。
 - **D47-5 守卫**:behavioral `lints/memory_connection_pooled.py`(重放同库双 store 开关:开第二个不增、关一个不减、全关归零;并保证 `extensions/` 下 `new DatabaseSync(` 只在池入口出现一次、池挂 globalThis、引用计数齐全);E2E `lints/memory_child_session_shares_connection.py`(真 pi + kit 分支 + 子代理调 `memory_save`,两库主句柄全程 `[1, 2, 2]`);回归 `tests/test_memory_core.py::test_connection_pool_keeps_one_main_handle_per_root`。
 - **D47-6 没选的路**:让子代理会话不开库(同 mailbox 的隔离设定)——会连带剥夺子代理的 memory_search/召回,且不是泄漏本身的修法;子会话关连接后主动清 pending fd——sqlite 没有这样的接口。
+
+## D48(全局 hooksPath 架空了仓内局部钩子:AI 署名禁令自 11-06 起没生效,2026-12-01,用户「这个仓里的commit都有多少打上了Anthropic的标记？我不是设置了钩子不允许写Claude吗」)
+
+- **D48-1 现象**:145 个提交里 65 个带 `Co-Authored-By: Claude Code <noreply@anthropic.com>`(11-04 的 3b05cc2 起),64 个已推送;全部落在 `d037fab`(11-05,commit-msg 钩子拒绝 AI 署名)之后——钩子装好之后没有一次生效。
+- **D48-2 根因**:`~/.gitconfig` 的全局 `core.hooksPath = ~/.githooks`(11-06)让 git 只跑该目录下的钩子,`.git/hooks/` 整个被忽略;该目录只有 `pre-commit`/`post-commit`,没有 `commit-msg`。本仓的局部 `pre-commit`(跑 `scripts/run-lints.sh`)同样被架空——门禁一直靠手工跑 `gate.sh` 维持。提交方(本会话的 agent)按工具默认加了尾注,钩子没拦也没察觉:仓规应优先于工具默认,这是失误。
+- **D48-3 修法**:①新建 `~/.githooks/commit-msg`,与 `scripts/commit-msg-hook` 同一条正则(`co-authored-by:…claude`、`<noreply@anthropic.com>`、`generated with [claude code]`);②全局 `pre-commit` 与 `commit-msg` 都链到仓内同名局部钩子(存在且不是自己才跑)——全局 hooksPath 不再静默关掉各仓自己的门禁;③未推送的 `c6a36fb` 在下一次提交时 amend 去掉尾注。已推送的 64 个不改写历史——用户 12-01 定「后续不要继续提交这个标签就好」;scratch 克隆里实做过只改提交信息的改写(作者/提交者时间、身份、文件树 0 差异,恰 65 个哈希变),留作备查,不执行。
+- **D48-4 守卫**:behavioral `lints/commit_msg_guard_live.py`——按 `core.hooksPath` 找出生效的钩子目录,对生效的 `commit-msg` 重放三种署名消息(必须拒)与两种普通消息(必须放行);仓内有局部 `commit-msg` 而生效目录里没有 → 红(旧状态实测红)。
+- **D48-5 以后**:本机任何仓的提交信息与 PR 描述一律不带 AI 署名;工具层的署名提醒在这里不适用。全局钩子文件在仓外,改动前备份到 `~/.githooks/<名>.bak-<时间戳>`。
