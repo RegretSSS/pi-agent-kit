@@ -452,3 +452,16 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D48-3 修法**:①新建 `~/.githooks/commit-msg`,与 `scripts/commit-msg-hook` 同一条正则(`co-authored-by:…claude`、`<noreply@anthropic.com>`、`generated with [claude code]`);②全局 `pre-commit` 与 `commit-msg` 都链到仓内同名局部钩子(存在且不是自己才跑)——全局 hooksPath 不再静默关掉各仓自己的门禁;③未推送的 `c6a36fb` 在下一次提交时 amend 去掉尾注。已推送的 64 个不改写历史——用户 12-01 定「后续不要继续提交这个标签就好」;scratch 克隆里实做过只改提交信息的改写(作者/提交者时间、身份、文件树 0 差异,恰 65 个哈希变),留作备查,不执行。
 - **D48-4 守卫**:behavioral `lints/commit_msg_guard_live.py`——按 `core.hooksPath` 找出生效的钩子目录,对生效的 `commit-msg` 重放三种署名消息(必须拒)与两种普通消息(必须放行);仓内有局部 `commit-msg` 而生效目录里没有 → 红(旧状态实测红)。
 - **D48-5 以后**:本机任何仓的提交信息与 PR 描述一律不带 AI 署名;工具层的署名提醒在这里不适用。全局钩子文件在仓外,改动前备份到 `~/.githooks/<名>.bak-<时间戳>`。
+
+## D49(task-prune 实现对策划的细化与一处类型修正,2026-12-01,用户「你做到你认为最好就行了」授权下自行决策)
+
+- **D49-1 配对靠构造保证,同消息 done+in_progress 立即剪**:策划 6.7 原稿让 A defer 到 B 完成;实现里 assistant 消息只有非产物型且全部结果都在区间内才整条省略,否则保留消息、置换区间内的非产物结果——所以 done 之后只剩 todo 调用时终点延伸到消息最后一个结果,A 当场剪,B 的起点随之离场。原稿的 defer 反而让 A 的大区间被 B 拖住。
+- **D49-2 顺带剪过起点的候选不受门槛扣留**(`carried`):起点消息已被更早剪裁省略的候选,净回收再小也剪;否则它的尾部过程永远留在视图里。`tests/test_task_prune.py` 与 behavioral `lints/task_prune_carried_anchor_not_held` 钉住(去掉该规则实测红)。
+- **D49-3 未完成任务足迹从最早一代锚算起**:重开过的任务足迹不缩到最新一代,否则第一代的工作区间会借「相邻串联」绕过结构检查。
+- **D49-4 串联不过门槛时退回按簇各算**:链整体不够门槛时各簇按自己的净回收判,不是整链作废——作废会把本该单独剪掉的簇也扣住。
+- **D49-5 没剪成也落评估记录**:`/prune` 读最近一条评估,只在 evaluation 落了自己的草稿时才算数,报告不滞后一轮。评估记录(`custom` `task-prune`)与保留消息(`custom_message` `task-prune.retention`,`details` = committed 记录)是本扩展只写的两类条目——锚与候选从 `todo-op` fold,不另写条目。
+- **D49-6 闲置触发必须配压力闸且登记轮不计数**:`idleTurns` 只在 `requirePressure` 开时累计,从登记之后的 assistant 轮起算,用户消息清零。
+- **D49-7 行数口径**:变更清单的行数按换行计,结尾换行不算一行。
+- **D49-8 类型修正**:`tsc --noEmit`(strict)对循环里 `let merged` 的流类型推断成环(`reach`/`linked`/`joined` 全成 any);改为从 `chain` 末成员取终点、`joined` 显式标注、`inside` 改成类型谓词收窄 `number | undefined`。`lints/extension_types_check` 抓的——driver 裸跑 strip-types 不查类型,单元测试全绿不代表能过 tsc。
+- **测试面**:`tests/task_prune_driver.mjs` + `tests/test_task_prune.py`(23 条,裸 node);pattern `lints/task_prune_commits_via_turn_end_drafts`(提交点只在 turn_end、带回 event.entries、不返回 continue、压缩中不提交、不直接写 session)、`lints/task_prune_presence_lifecycle`(在场信号在工厂体发布、shutdown 撤回、todo 按在场判 completion);behavioral `lints/task_prune_evaluation_always_recorded`、`lints/task_prune_carried_anchor_not_held`;E2E `lints/task_prune_real_session`(真 pi 一次性模式三段:新会话、`--session` 续接两次;断言省略 6 条、置换 1 条、滚动 1 条、模型视图里大结果消失、配对完整、write 真落盘;草稿顺序颠倒与不剪裁两种变异实测红)。
+- **部署**:未部署。todo 的工具 schema 变了,在跑实例要重启才生效;部署时机与用户约。策划文件 `docs/task-prune-plan.md` 的七处细化已回写并标「P0 实现细化,12-01」。

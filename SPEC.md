@@ -127,6 +127,15 @@
 - 自适应:窗口前的前缀不超过 3000 条(`sessionTrim.minEntries`)不裁;没有压缩不裁;`sessionTrim.enabled: false` 关闭;只裁落盘会话;一次大笔回读(200 条起)后 2 秒自动重裁,读后内存回落
 - 发给模型的消息、档位、模型、会话名、标签、todo、条目数、底栏累计必须逐项不变——`lints/session_trim_keeps_context`、`tests/test_session_trim.py` 与 E2E `lints/session_trim_real_session` 守着;换会话后仍要裁、`get_session_stats` 仍是全量、压缩后再裁——E2E `lints/session_trim_after_session_switch` 守着;quiet-tui 重建只读窗口——`lints/quiet_tui_loop_fold` 守着
 
+## D49 · task-prune 扩展 `extensions/task-prune.ts`（2026-12-01，P0 未部署）
+
+- 设计在 `docs/task-prune-plan.md`（经 pi-backend 对抗评审与再核）。todo 契约加 `type`（explore/write）、`callId`、`completion`；`todo.requireCompletion` 三档 `auto`（默认：task-prune 在场才拒收）/`true`/`false`；completion 一句话写清结论即合格，超 2000 字符截断回告
+- 两个默认触发点（`in_progress`、`add`）加可选闲置触发（须 `requirePressure` 开且 `idleTurns` 设了轮数，登记轮不计数、用户消息清零）；提交点只有 `turn_end` boundary，草稿带回 `event.entries`，压缩中不提交
+- 默认判据只有最小净回收 30000 token（相邻串联凑门槛，链不过退回按簇各算；起点已被剪掉的候选不受门槛扣留）加结构检查（未完成任务足迹从最早一代锚算起，相交则整簇推迟；配对靠构造保证、自检兜底）
+- 区间处置：user 一律保留；assistant 仅当非产物型且全部结果都在区间内才整条省略，否则保留并把非产物结果置换为占位；产物型 = write/edit/命中写盘特征的 bash；其它扩展的 custom_message 省略并计数披露
+- 保留消息全程滚动一条（最近 10 个任务留全文，更早压一行），`details` 带 committed 记录；只写评估记录与保留消息两类条目，锚与候选从 `todo-op` fold；`/prune` 读最近一条评估
+- 测试面：`tests/task_prune_driver.mjs` + `tests/test_task_prune.py`；pattern `lints/task_prune_commits_via_turn_end_drafts`、`lints/task_prune_presence_lifecycle`；behavioral `lints/task_prune_evaluation_always_recorded`、`lints/task_prune_carried_anchor_not_held`；E2E `lints/task_prune_real_session`
+
 ## 部署（每件完成即部署+实测，独立 commit）
 
 - desktop：`extensions/*.ts` → `~/.pi/agent/extensions/`；MCP 同步实跑；AGENTS.md 落位
