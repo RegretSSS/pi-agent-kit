@@ -127,6 +127,23 @@ if (scenario === "estimate") {
 	const index = prune.indexBranch(branch);
 	const ledger = prune.foldLedger(prune.emptyLedger(), branch, 0);
 	out.ok = prune.pairingOk(branch, index, ledger, payload.omit ?? [], payload.replace ?? []);
+} else if (scenario === "cold") {
+	const branch = branchOf(payload.steps);
+	const cut = branch.findIndex((entry) => entry.type === "compaction");
+	let hits = 0;
+	for (const entry of branch.slice(0, cut)) {
+		if (entry.type !== "message" || !entry.message) continue;
+		const content = entry.message.content;
+		Object.defineProperty(entry.message, "content", { get() {
+			hits += 1;
+			return content;
+		}, enumerable: true, configurable: true });
+	}
+	const ledger = prune.foldLedger(prune.emptyLedger(), branch, 0);
+	const evaluation = prune.evaluate(branch, ledger, prune.policyOf(payload.settings, payload.window), "in_progress", null);
+	out.hits = hits;
+	out.verdicts = evaluation.verdicts;
+	out.record = brief(evaluation.record);
 } else if (scenario === "session") {
 	const handlers = {};
 	const commands = {};

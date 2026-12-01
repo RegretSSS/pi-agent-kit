@@ -435,3 +435,4 @@ class TestTaskPruneBehavioralReplays:
     def test_repo_source_passes(self) -> None:
         assert load("task_prune_evaluation_always_recorded").problems() == []
         assert load("task_prune_carried_anchor_not_held").problems() == []
+        assert load("task_prune_skips_cold_history").problems() == []

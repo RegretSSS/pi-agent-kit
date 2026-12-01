@@ -294,6 +294,8 @@ todo 不 import task-prune。task-prune 不装时 todo 照常工作。两者只�
 
 ### 9.2 session-trim.ts(三处适配)
 
+**P0 顺手做的最小适配(12-02,D49-9)**:task-prune 评估时给分支建索引只从最近一次 compaction 起——压缩之前的候选一律作废、起点被夹到压缩之后,用不着那些条目。此前它读整条分支上每条 assistant 的 `content`,而 session-trim 把窗口外的 `content` 做成访问即回读,等于每次评估都把整条分支的冷 assistant 消息读回一遍再被重裁。`lints/task_prune_skips_cold_history` 守着(把压缩之前的 content 换成计数的 getter,必须零次)。全量 fold 暗账时仍会读 todo-op 与 custom_message 的冷 data,只在会话加载与导航时各一次、量小,读后 2 秒重裁。下面三处适配仍是 P1。
+
 现状(已核实):裁剪 = 按最近第 N 次 compaction 的 `firstKeptEntryId` 定锚,窗口外条目正文冷冻成骨架、装访问器「访问即回读」;`manager.flushed !== true` 时整个不裁;无 compaction 的会话不裁。
 
 **适配 1:被省略的条目立即当冷条目。** 任务剪裁不产生 compaction 条目,session-trim 按现有逻辑不知道这些条目已无用。

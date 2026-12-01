@@ -209,6 +209,16 @@ def test_compaction_clamps_start_to_after_the_cut() -> None:
     assert out["record"]["tasks"][0]["startId"] == "a4" and "a3" not in out["record"]["omitted"] and "a4" in out["record"]["omitted"]
 
 
+def test_evaluation_never_reads_entries_before_the_last_compaction() -> None:
+    steps = [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), {"compaction": True}, turn("a4", heavy("c_b2")), turn("a5", marked("c_done1", 1, "done", "c")), turn("a6", added("c_add2", 2, "y"))]
+    out = drive("cold", {"steps": steps})
+    assert out["hits"] == 0
+    assert [(item["verdict"], item.get("reason")) for item in out["verdicts"]] == [("pruned", None)]
+    assert out["record"]["tasks"][0]["startId"] == "a4" and "a4" in out["record"]["omitted"]
+    stale = drive("cold", {"steps": [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), turn("a4", marked("c_done1", 1, "done", "c")), {"compaction": True}, turn("a5", added("c_add2", 2, "y"))]})
+    assert stale["hits"] == 0 and (stale["verdicts"][0]["verdict"], stale["verdicts"][0]["reason"]) == ("invalid", "完成结果在会话压缩之前或端点回扫失败")
+
+
 def test_rolling_retention_leaves_one_message_with_history() -> None:
     steps = [user(), turn("a0", added("c_add1", 1, "x"), added("c_add2", 2, "y"), added("c_add3", 3, "z")), *task(1, "1", 160000, "结论一"), *task(2, "2", 160000, "结论二"), *task(3, "3", 160000, "结论三"), turn("a9", added("c_add4", 4, "w"))]
     out = session(steps)

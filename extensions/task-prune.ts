@@ -188,13 +188,14 @@ function absorbEvaluation(ledger: Ledger, entry: BranchEntry): void {
 	ledger.pending = null;
 }
 
-export function indexBranch(branch: BranchEntry[]): Index {
+export function indexBranch(branch: BranchEntry[], from = 0): Index {
 	const calls = new Map<string, number>();
 	const results = new Map<string, number>();
 	const order = new Map<number, string[]>();
-	for (let index = 0; index < branch.length; index++) {
+	for (let index = from; index < branch.length; index++) {
+		if (branch[index].type !== "message") continue;
 		const message = branch[index].message;
-		if (branch[index].type !== "message" || !message) continue;
+		if (!message) continue;
 		if (message.role === "assistant" && Array.isArray(message.content)) {
 			const ids: string[] = [];
 			for (const item of message.content as ContentItem[]) {
@@ -256,10 +257,10 @@ function isProductive(entry: BranchEntry, callId: string, policy: PrunePolicy): 
 	return typeof command === "string" && policy.bashWrites.some((pattern) => pattern.test(command));
 }
 
-export function placeCandidate(branch: BranchEntry[], index: Index, candidate: Candidate): { start: number; end: number } | null {
-	const start = index.calls.get(candidate.anchorCallId);
+export function placeCandidate(branch: BranchEntry[], index: Index, candidate: Candidate, horizon: number): { start: number; end: number } | null {
 	const done = index.results.get(candidate.doneCallId);
-	if (start === undefined || done === undefined) return null;
+	if (done === undefined) return null;
+	const start = index.calls.get(candidate.anchorCallId) ?? horizon;
 	let end = done;
 	const hinge = index.calls.get(candidate.doneCallId);
 	const ids = hinge === undefined ? undefined : index.order.get(hinge);
@@ -409,12 +410,12 @@ export function pairingOk(branch: BranchEntry[], index: Index, ledger: Ledger, o
 }
 
 export function evaluate(branch: BranchEntry[], ledger: Ledger, policy: PrunePolicy, trigger: Trigger, waterTokens: number | null): Evaluation {
-	const index = indexBranch(branch);
+	const index = indexBranch(branch, ledger.horizon);
 	const verdicts: Verdict[] = [];
 	const live: Placed[] = [];
 	for (const candidate of ledger.candidates) {
-		const placed = placeCandidate(branch, index, candidate);
-		if (!placed) verdicts.push({ id: candidate.id, key: candidate.key, verdict: "invalid", reason: "端点回扫失败" });
+		const placed = placeCandidate(branch, index, candidate, ledger.horizon);
+		if (!placed) verdicts.push({ id: candidate.id, key: candidate.key, verdict: "invalid", reason: "完成结果在会话压缩之前或端点回扫失败" });
 		else if (placed.end < ledger.horizon) verdicts.push({ id: candidate.id, key: candidate.key, verdict: "invalid", reason: "已在会话压缩之前" });
 		else live.push({ candidate, start: placed.start, end: placed.end });
 	}
