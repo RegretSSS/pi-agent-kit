@@ -1,16 +1,18 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export type TodoStatus = "pending" | "in_progress" | "done";
+export type TodoType = "explore" | "write";
 export type TodoItem = { id: number; text: string; status: TodoStatus; doneAt?: number };
 export type TodoSettle = { dropped: number[]; done: number; pending: number };
 export type TodoOp =
-	| { op: "add"; id: number; text: string; settled?: TodoSettle }
-	| { op: "status"; id: number; status: TodoStatus; doneAt?: number; settled?: TodoSettle }
+	| { op: "add"; id: number; text: string; type?: TodoType; settled?: TodoSettle }
+	| { op: "status"; id: number; status: TodoStatus; doneAt?: number; callId?: string; completion?: string; settled?: TodoSettle }
 	| { op: "archive"; ids: number[]; settled?: TodoSettle }
 	| { op: "clear" };
 export type TodoState = { todos: TodoItem[]; nextId: number; settledDone: number; settledPending: number };
 export type TodoDetails = { action: string; error?: string; done: number; open: number; total: number; activeId?: number; nextId: number; settled: number };
-export type TodoParams = { action: string; text?: string; id?: number; status?: TodoStatus };
+export type TodoParams = { action: string; text?: string; id?: number; status?: TodoStatus; type?: TodoType; completion?: string };
+export type CompletionPolicy = "auto" | "always" | "never";
 export type SessionEntry = { type: string; customType?: string; data?: unknown };
 
 export const LEGACY_SNAPSHOT_ENTRY = "todo-state";
@@ -19,7 +21,12 @@ export const DONE_KEEP = 3;
 export const PENDING_KEEP = 40;
 export const TODO_LIST_KEEP = 40;
 export const ROW_CHARS = 120;
+export const COMPLETION_CHARS = 2000;
+export const REQUIRE_COMPLETION = "requireCompletion";
+const PRESENT: unique symbol = Symbol.for("pi-agent-kit.task-prune.present");
+type PresenceHolder = typeof globalThis & { [PRESENT]?: Set<object> };
 const STATUSES: readonly string[] = ["pending", "in_progress", "done"];
+const TYPES: readonly string[] = ["explore", "write"];
 
 export function emptyState(): TodoState {
 	return { todos: [], nextId: 1, settledDone: 0, settledPending: 0 };
@@ -87,6 +94,28 @@ function isStatus(value: unknown): value is TodoStatus {
 	return typeof value === "string" && STATUSES.includes(value);
 }
 
+function isType(value: unknown): value is TodoType {
+	return typeof value === "string" && TYPES.includes(value);
+}
+
+export function completionPolicy(settings: unknown): CompletionPolicy {
+	const value = (settings as { todo?: Record<string, unknown> } | undefined)?.todo?.[REQUIRE_COMPLETION];
+	return value === true ? "always" : value === false ? "never" : "auto";
+}
+
+export function taskPrunePresent(): boolean {
+	return ((globalThis as PresenceHolder)[PRESENT]?.size ?? 0) > 0;
+}
+
+export function doneRequirement(policy: CompletionPolicy, present: boolean): boolean {
+	return policy === "always" || (policy === "auto" && present);
+}
+
+export function clipCompletion(text: string): { text: string; clipped: boolean } {
+	const points = Array.from(text);
+	return points.length > COMPLETION_CHARS ? { text: points.slice(0, COMPLETION_CHARS).join(""), clipped: true } : { text, clipped: false };
+}
+
 function parseSettle(value: unknown): TodoSettle {
 	if (value === null || typeof value !== "object") return { dropped: [], done: 0, pending: 0 };
 	const { dropped, done, pending } = value as { dropped?: unknown; done?: unknown; pending?: unknown };
@@ -99,10 +128,12 @@ function parseSettle(value: unknown): TodoSettle {
 
 export function parseOp(data: unknown): TodoOp | null {
 	if (data === null || typeof data !== "object") return null;
-	const { op, id, text, status, doneAt, ids, settled } = data as Record<string, unknown>;
+	const { op, id, text, status, doneAt, ids, settled, type, callId, completion } = data as Record<string, unknown>;
 	const extra = () => (settled === undefined ? {} : { settled: parseSettle(settled) });
-	if (op === "add" && typeof id === "number" && typeof text === "string") return { op, id, text, ...extra() };
-	if (op === "status" && typeof id === "number" && isStatus(status)) return { op, id, status, ...(typeof doneAt === "number" ? { doneAt } : {}), ...extra() };
+	if (op === "add" && typeof id === "number" && typeof text === "string") return { op, id, text, ...(isType(type) ? { type } : {}), ...extra() };
+	if (op === "status" && typeof id === "number" && isStatus(status)) {
+		return { op, id, status, ...(typeof doneAt === "number" ? { doneAt } : {}), ...(typeof callId === "string" ? { callId } : {}), ...(typeof completion === "string" ? { completion } : {}), ...extra() };
+	}
 	if (op === "archive" && Array.isArray(ids)) {
 		const numbers = ids.filter((item): item is number => typeof item === "number");
 		return numbers.length === ids.length ? { op, ids: numbers, ...extra() } : null;
@@ -190,10 +221,10 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "todo",
 		label: "Todo",
-		description: "计划待办清单。每条是一个能被标 done 的具体动作——不是日志、交接摘要或状态快照(那些写进文件或 memory)。多步任务动手前建单;开工一步前标 in_progress(同时刻仅一个,设置新的会自动把旧的退回 pending);完成即 done。活动清单自动保持干净:done 只留最近 3 条,pending 只留最近 40 条,更旧的自动沉降(全史在本会话 jsonl 的 todo 条目里);list 默认最多 40 行;挂账候裁的 pending 批量用 archive 清出。行动: list / full / add(text) / status(id,status) / toggle(id) / archive([id]) / clear。",
+		description: "计划待办清单。每条是一个能被标 done 的具体动作——不是日志、交接摘要或状态快照(那些写进文件或 memory)。多步任务动手前建单并给 type(explore:检索、调研、读代码为主;write:计算、编制、写文件为主;只作剪裁决策的输入,不限制可用工具);开工一步前标 in_progress(同时刻仅一个,设置新的会自动把旧的退回 pending);完成即 done 并写 completion(一句话写清实际结论与对后续任务的约束)——已完成任务的过程会从上下文里剪掉,只留 completion。活动清单自动保持干净:done 只留最近 3 条,pending 只留最近 40 条,更旧的自动沉降(全史在本会话 jsonl 的 todo 条目里);list 默认最多 40 行;挂账候裁的 pending 批量用 archive 清出。行动: list / full / add(text) / status(id,status) / toggle(id) / archive([id]) / clear。",
 		promptSnippet: "计划待办清单",
 		promptGuidelines: [
-			"Break multi-step work into todo items before starting; keep exactly one item in_progress while executing; mark done immediately after completion; archive parked pending batches instead of letting them pile up.",
+			"Break multi-step work into todo items before starting and give each a type; keep exactly one item in_progress while executing; mark done immediately after completion with a one-sentence `completion` stating the actual conclusion (the finished task's process is pruned from context, only the completion survives); archive parked pending batches instead of letting them pile up.",
 			"Never use todo items as journal entries, handoff notes or status snapshots: an item that can never be marked done does not belong here.",
 		],
 		parameters: Type.Object({
@@ -201,8 +232,10 @@ export default async function (pi: ExtensionAPI) {
 			text: Type.Optional(Type.String({ description: "add 的条目文本" })),
 			id: Type.Optional(Type.Integer({ description: "status/toggle/archive 的目标条目 id" })),
 			status: Type.Optional(StringEnum(["pending", "in_progress", "done"] as const, { description: "status 动作的目标状态" })),
+			type: Type.Optional(StringEnum(["explore", "write"] as const, { description: "add 的条目类型:explore 检索、调研、读代码为主 / write 计算、编制、写文件为主;只作剪裁决策的输入" })),
+			completion: Type.Optional(Type.String({ description: "标 done 时的完成描述:一句话写清实际结论与对后续任务的约束" })),
 		}),
-		async execute(_toolCallId, rawParams, _signal, _onUpdate, ctx) {
+		async execute(toolCallId, rawParams, _signal, _onUpdate, ctx) {
 			const params = rawParams as TodoParams;
 			const fail = (error: string): { content: { type: "text"; text: string }[]; details: TodoDetails } => ({
 				content: [{ type: "text", text: `Error: ${error}` }],
@@ -220,6 +253,14 @@ export default async function (pi: ExtensionAPI) {
 				const note = settled?.pending ? `;最旧的 ${settled.pending} 条 pending 已沉降(活动清单只留最近 ${PENDING_KEEP} 条)` : "";
 				return { content: [{ type: "text", text: `${message}${note}` }], details: summarize(action) };
 			};
+			const finish = (id: number, action: string): { content: { type: "text"; text: string }[]; details: TodoDetails } => {
+				const required = doneRequirement(completionPolicy(pi.getSettings?.()), taskPrunePresent());
+				const given = typeof params.completion === "string" && params.completion.trim() !== "" ? params.completion : undefined;
+				if (required && !given) return fail("补 completion 再标 done:一句话写清实际结论与对后续任务的约束");
+				const clipped = given ? clipCompletion(given) : undefined;
+				const note = clipped?.clipped ? `;completion 超出 ${COMPLETION_CHARS} 字符,已截断` : "";
+				return commit(action, { op: "status", id, status: "done", doneAt: Date.now(), callId: toolCallId, ...(clipped ? { completion: clipped.text } : {}) }, `#${id} → done${note}`);
+			};
 			switch (params.action) {
 				case "list":
 					return { content: [{ type: "text", text: formatTodos(state.todos, TODO_LIST_KEEP, state.settledDone) }], details: summarize("list") };
@@ -228,19 +269,21 @@ export default async function (pi: ExtensionAPI) {
 				case "add": {
 					if (typeof params.text !== "string" || params.text === "") return fail("add 需要 text");
 					const id = state.nextId;
-					return commit("add", { op: "add", id, text: params.text }, `已加 #${id}: ${rowText(params.text)}`);
+					return commit("add", { op: "add", id, text: params.text, ...(isType(params.type) ? { type: params.type } : {}) }, `已加 #${id}: ${rowText(params.text)}`);
 				}
 				case "status": {
 					if (params.id === undefined || !isStatus(params.status)) return fail("status 需要 id 与 status");
 					if (!state.todos.some((t) => t.id === params.id)) return fail(`#${params.id} 不存在`);
-					return commit("status", { op: "status", id: params.id, status: params.status, doneAt: params.status === "done" ? Date.now() : undefined }, `#${params.id} → ${params.status}`);
+					if (params.status === "done") return finish(params.id, params.action);
+					return commit("status", { op: "status", id: params.id, status: params.status, callId: toolCallId }, `#${params.id} → ${params.status}`);
 				}
 				case "toggle": {
 					if (params.id === undefined) return fail("toggle 需要 id");
 					const target = state.todos.find((t) => t.id === params.id);
 					if (!target) return fail(`#${params.id} 不存在`);
 					const next = target.status === "done" ? "pending" : "done";
-					return commit("toggle", { op: "status", id: params.id, status: next, doneAt: next === "done" ? Date.now() : undefined }, `#${params.id} → ${next}`);
+					if (next === "done") return finish(params.id, params.action);
+					return commit("toggle", { op: "status", id: params.id, status: next, callId: toolCallId }, `#${params.id} → ${next}`);
 				}
 				case "archive": {
 					if (params.id !== undefined) {

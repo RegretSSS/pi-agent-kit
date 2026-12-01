@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
 register(new URL("./typebox_shim.mjs", import.meta.url));
-const { default: factory, withStatus, reconstructTodos, formatTodos, settle, detailsOf, TODO_LIST_KEEP } = await import("../extensions/todo.ts");
+const { default: factory, withStatus, reconstructTodos, formatTodos, settle, detailsOf, TODO_LIST_KEEP, completionPolicy, doneRequirement, clipCompletion, COMPLETION_CHARS } = await import("../extensions/todo.ts");
 
 const [scenario, payloadRaw] = process.argv.slice(2);
 const payload = payloadRaw === "-" ? JSON.parse(readFileSync(0, "utf8")) : payloadRaw ? JSON.parse(payloadRaw) : {};
@@ -15,16 +15,25 @@ if (scenario === "settle") {
 	out.state = reconstructTodos(payload.branch ?? []);
 } else if (scenario === "format") {
 	out.text = formatTodos(payload.todos ?? [], typeof payload.cap === "number" ? payload.cap : undefined, typeof payload.settledDone === "number" ? payload.settledDone : undefined);
+} else if (scenario === "policy") {
+	out.policy = completionPolicy(payload.settings);
+	out.requirement = [true, false].map((present) => doneRequirement(out.policy, present));
+	out.clip = clipCompletion(payload.text ?? "");
+	out.clipChars = COMPLETION_CHARS;
 } else if (scenario === "session") {
 	const handlers = {};
 	const tools = {};
 	const commands = {};
 	const entries = [];
 	let appends = 0;
+	const presence = Symbol.for("pi-agent-kit.task-prune.present");
+	if (payload.present) globalThis[presence] = new Set([{}]);
+	else delete globalThis[presence];
 	const pi = {
 		on: (event, handler) => {
 			handlers[event] = handler;
 		},
+		getSettings: () => (payload.requireCompletion === undefined ? {} : { todo: { requireCompletion: payload.requireCompletion } }),
 		registerTool: (tool) => {
 			tools[tool.name] = tool;
 		},
@@ -45,7 +54,7 @@ if (scenario === "settle") {
 	};
 	if (handlers["session_start"]) await handlers["session_start"]({}, ctx);
 	for (const step of payload.steps ?? []) {
-		const result = await tools.todo.execute("t1", step, undefined, undefined, ctx);
+		const result = await tools.todo.execute(step.callId ?? "t1", step, undefined, undefined, ctx);
 		out.steps = out.steps ?? [];
 		out.steps.push({
 			text: result.content[0].text,

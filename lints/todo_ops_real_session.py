@@ -166,9 +166,9 @@ def lint(pi: str, package_root: Path) -> list[str]:
             operations = [line for line in lines if '"customType":"todo-op"' in line]
             if len(snapshots) != 1:
                 problems.append(f"会话文件里的全量快照条目应只有旧版写的那 1 条,实际 {len(snapshots)} 条——新版仍在整表重写")
-            if [json.loads(line)["data"] | {"doneAt": 0} for line in operations] != [{"op": "add", "id": 3, "text": "new three"} | {"doneAt": 0}, {"op": "status", "id": 1, "status": "done"} | {"doneAt": 0}]:
+            if [json.loads(line)["data"] | {"doneAt": 0} for line in operations] != [{"op": "add", "id": 3, "text": "new three"} | {"doneAt": 0}, {"op": "status", "id": 1, "status": "done", "callId": "call_0"} | {"doneAt": 0}]:
                 problems.append(f"会话文件里的增量条目与执行过的操作不一致: {operations}")
-            biggest = max((len(line.encode()) for line in operations), default=0)
+            biggest = max((len(json.dumps({key: value for key, value in json.loads(line)["data"].items() if key != "completion"}, ensure_ascii=False).encode()) for line in operations), default=0)
             if biggest >= 400:
                 problems.append(f"单条增量条目过大({biggest} 字节)——增量应只含这次操作本身")
     finally:
