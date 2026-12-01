@@ -435,3 +435,12 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D46-4 代价**:入口指向 npx 缓存目录,缓存被清后 pi 会连不上该服务端(`/mcp` 里显示 failed),重跑 `scripts/sync-mcp.sh` 即恢复;版本钉在缓存里的那一份,要升级先 `npx -y <pkg>@latest` 再同步。Claude Code 自己的那份 `~/.claude.json` 不动。
 - **D46-5 守卫**:`tests/test_sync_mcp.py` 新增两条(缓存里有入口则改写且重跑幂等;没有则原样保留)。
 - **D46-6 真实实例实测与口径(2026-11-30 20:40)**:两个 pi 实例 `/reload` 后名下 npm 包装 0 个,zai 为 node 直起(RSS 73–97MB、PSS 27–45MB),`analyze_image` 两次成功;一套子进程从约 141MB PSS 降到约 91–110MB(mailbox 64 + zai 27–45)。包装层的节省按冷热分:热态 40–50MB 在 RAM;长期空闲后它不是自己回落而是被内核换出(跑了 4 小时的 npm 包装 RSS 4.4MB、VmSwap 37MB,其下服务端 VmSwap 22MB),所以冷态省的是约 37MB swap 而不是 RAM。查包装进程别用 `pgrep -f 'npm exec @z_ai'`(npm 改写了自己的进程标题,匹配不到),用 `pgrep -f '@z_ai/mcp-serve[r]'` 再按父进程名区分 pi 与 Claude Code。
+
+## D47(memory 扩展的 sqlite 连接改为进程级池,2026-12-01,自查 aicontest 内存时发现)
+
+- **D47-1 现象**:aicontest 跑 19 小时,pi 进程里指向 `~/.agents/memory/.index.db` 的句柄每库 9 个主文件 + 1 wal + 1 shm(pi-backend 2 个);唯一来源是 `extensions/memory.ts` 的 `new DatabaseSync`。
+- **D47-2 根因不在收尾逻辑**:带追踪的隔离复现证明 pi-subagents 清理子会话时确实发了 `session_shutdown`,`ScopedMemory.close()`、`MemoryStore.close()` 都被调;残留的是 sqlite unix VFS 的延迟关闭——同进程另一个连接对该文件还持锁时,关闭的连接只归还 wal/shm,主文件 fd 挂进 inode 的 pending 列表,等进程内对该文件的锁全归零才关(不依赖 pi 的最小脚本即可复现:开 A、开 B、关 B 留主句柄,关 A 全释放)。主会话常驻 → 每清理一个子会话多一个主文件 fd;只占 fd 表项(ulimit 1048576),没有页缓存,影响极小但无限累积。
+- **D47-3 决定**:同进程同一库只开一条连接——`MemoryStore.open()` 改为向进程级池 acquire(按 root 的 realpath 建键,键存实例上避免开关两次解析不一致),`close()` 改为 release,引用归零才真关。池挂在 `globalThis[Symbol.for("pi-agent-kit.memory.connections")]`:主会话与子会话各是一份模块实例,模块级 Map 共享不到。子会话的 release 只减计数,主会话持有就不关,于是不存在「关时别的连接持锁」。`rebuildFts` 的 `BEGIN…COMMIT` 之间没有 await,共享连接下事务不会被另一个会话的操作插进来;`DatabaseSync` 同步执行,没有并发交错。顺带修掉 `session_start` 覆盖 `scoped` 前不 close 旧实例(惰性建过的 store 会永远持着引用)。
+- **D47-4 E2E 的坑**:`-e` 指定的扩展在子会话里是复用父实例的,子会话只重新加载 agent 目录(`~/.pi/agent/extensions/`)里的扩展——所以用 `-e memory.ts` 加 `--no-extensions` 起 pi 测不到这条路径(两版都读 1);要复现真实形态必须把 memory.ts 放进隔离 agent 目录并去掉 `--no-extensions`,让主/子会话各加载一份(旧代码两库主句柄 `[1, 4, 4]`,新代码 `[1, 2, 2]`)。
+- **D47-5 守卫**:behavioral `lints/memory_connection_pooled.py`(重放同库双 store 开关:开第二个不增、关一个不减、全关归零;并保证 `extensions/` 下 `new DatabaseSync(` 只在池入口出现一次、池挂 globalThis、引用计数齐全);E2E `lints/memory_child_session_shares_connection.py`(真 pi + kit 分支 + 子代理调 `memory_save`,两库主句柄全程 `[1, 2, 2]`);回归 `tests/test_memory_core.py::test_connection_pool_keeps_one_main_handle_per_root`。
+- **D47-6 没选的路**:让子代理会话不开库(同 mailbox 的隔离设定)——会连带剥夺子代理的 memory_search/召回,且不是泄漏本身的修法;子会话关连接后主动清 pending fd——sqlite 没有这样的接口。

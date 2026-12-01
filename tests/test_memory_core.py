@@ -383,3 +383,12 @@ def test_save_tool_duplicate_reply_lists_hits(tmp_path) -> None:
     assert "1. [project] [project] deploy-port — 本仓部署端口" in reply["text"]
     encoded = re.sub(r"[^a-zA-Z0-9]", "-", str(tmp_path / "w" / "proj"))
     assert f".agents/memory/projects/{encoded}/deploy-port.md" in reply["text"]
+
+
+def test_connection_pool_keeps_one_main_handle_per_root(tmp_path) -> None:
+    out = drive(tmp_path, "connection-pool")
+    assert out["afterFirstOpen"] == 1
+    assert out["afterSecondOpen"] == 1
+    assert out["afterSecondClose"] == 1
+    assert out["afterAllClosed"] == 0
+    assert out["searchAfterReopen"] == 0

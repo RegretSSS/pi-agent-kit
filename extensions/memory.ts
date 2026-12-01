@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { appendFile, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -187,10 +188,20 @@ export function renderIndex(entries: MemoryEntry[]): string {
 }
 
 type RefRow = { name: string; last_referenced: number };
+type HeldConnection = { db: DatabaseSync; refs: number };
+
+const CONNECTIONS = Symbol.for("pi-agent-kit.memory.connections");
+type ConnectionSlots = { [CONNECTIONS]?: Map<string, HeldConnection> };
+
+const heldConnections = (): Map<string, HeldConnection> => {
+	const slots = globalThis as typeof globalThis & ConnectionSlots;
+	return (slots[CONNECTIONS] ??= new Map());
+};
 
 export class MemoryStore {
 	readonly root: string;
 	private db: DatabaseSync | null = null;
+	private heldKey: string | null = null;
 	private entriesCache: MemoryEntry[] | null = null;
 	private dirFingerprint: string | null = null;
 
@@ -200,17 +211,41 @@ export class MemoryStore {
 
 	private open(): DatabaseSync {
 		if (this.db) return this.db;
-		this.db = new DatabaseSync(join(this.root, ".index.db"));
-		this.db.exec("PRAGMA journal_mode=WAL");
-		this.db.exec("PRAGMA busy_timeout=3000");
-		this.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, description, body, tokenize='trigram')");
-		this.db.exec("CREATE TABLE IF NOT EXISTS memory_refs (name TEXT PRIMARY KEY, last_referenced INTEGER NOT NULL)");
+		const held = heldConnections();
+		let key = this.root;
+		try {
+			key = realpathSync(this.root);
+		} catch {}
+		const shared = held.get(key);
+		if (shared) {
+			shared.refs += 1;
+			this.heldKey = key;
+			this.db = shared.db;
+			return this.db;
+		}
+		const db = new DatabaseSync(join(this.root, ".index.db"));
+		db.exec("PRAGMA journal_mode=WAL");
+		db.exec("PRAGMA busy_timeout=3000");
+		db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, description, body, tokenize='trigram')");
+		db.exec("CREATE TABLE IF NOT EXISTS memory_refs (name TEXT PRIMARY KEY, last_referenced INTEGER NOT NULL)");
+		held.set(key, { db, refs: 1 });
+		this.heldKey = key;
+		this.db = db;
 		return this.db;
 	}
 
 	close(): void {
-		this.db?.close();
+		if (!this.db) return;
 		this.db = null;
+		const key = this.heldKey ?? "";
+		this.heldKey = null;
+		const held = heldConnections();
+		const shared = held.get(key);
+		if (!shared) return;
+		shared.refs -= 1;
+		if (shared.refs > 0) return;
+		held.delete(key);
+		shared.db.close();
 	}
 
 	async listEntries(force = false): Promise<MemoryEntry[]> {
@@ -626,6 +661,7 @@ export default async function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		scoped?.close();
 		scoped = new ScopedMemory(undefined, projectMemoryRoot(ctx.cwd));
 		const promoted = await scoped.sessionMaintenance();
 		if (promoted.length > 0 && ctx.hasUI) {

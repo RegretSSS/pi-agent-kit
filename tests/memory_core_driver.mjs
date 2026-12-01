@@ -62,6 +62,23 @@ switch (scenario) {
 		out.fresh = await fsp.readFile(`${root}/.candidates.jsonl`, "utf8");
 		break;
 	}
+	case "connection-pool": {
+		const { readdirSync, readlinkSync, realpathSync } = await import("node:fs");
+		const indexFile = `${realpathSync(root)}/.index.db`;
+		const mainHandles = () => readdirSync("/proc/self/fd").filter((fd) => { try { return readlinkSync(`/proc/self/fd/${fd}`) === indexFile; } catch { return false; } }).length;
+		const first = new MemoryStore(root);
+		const second = new MemoryStore(root);
+		await first.rebuildIndex();
+		out.afterFirstOpen = mainHandles();
+		await second.rebuildIndex();
+		out.afterSecondOpen = mainHandles();
+		second.close();
+		out.afterSecondClose = mainHandles();
+		first.close();
+		out.afterAllClosed = mainHandles();
+		out.searchAfterReopen = (await new MemoryStore(root).search("x", 5)).length;
+		break;
+	}
 	case "project-root": {
 		const p = JSON.parse(payload);
 		out.root = projectMemoryRoot(p.cwd, p.globalRoot ?? root);
