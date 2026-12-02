@@ -183,6 +183,14 @@ def test_adjacent_small_tasks_chain_over_threshold() -> None:
     assert "a1big" not in view_ids(big) and "a2big" not in view_ids(big)
 
 
+def test_two_tasks_split_by_a_user_message_chain_into_one_retention() -> None:
+    out = session([*list_two(), *task(1, "1", 80000, "结论一"), user("顺便看看测试"), *task(2, "2", 80000, "结论二"), turn("a9", added("c_add3", 3, "z"))])
+    assert [item["id"] for item in verdicts(out, "pruned")] == [1, 2]
+    assert len(retentions(out)) == 1 and "结论一" in retentions(out)[0]["text"] and "结论二" in retentions(out)[0]["text"]
+    assert "a1big" not in view_ids(out) and "a2big" not in view_ids(out) and out["orphans"] == 0
+    assert [item["text"] for item in out["view"] if item["role"] == "user"][-1] == "顺便看看测试"
+
+
 def test_unfinished_footprint_inside_interval_defers_until_it_completes() -> None:
     steps = [
         *list_two(),

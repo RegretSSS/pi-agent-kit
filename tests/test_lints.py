@@ -437,3 +437,4 @@ class TestTaskPruneBehavioralReplays:
         assert load("task_prune_carried_anchor_not_held").problems() == []
         assert load("task_prune_skips_cold_history").problems() == []
         assert load("task_prune_prunes_kept_tail").problems() == []
+        assert load("task_prune_chain_keeps_every_member").problems() == []

@@ -475,7 +475,7 @@ export function evaluate(branch: BranchEntry[], ledger: Ledger, policy: PrunePol
 		}
 		const reach = chain[chain.length - 1].end;
 		const linked = !regions.some(({ from, to }) => from <= plan.start && to > reach + 1);
-		const joined: Plan | null = linked ? planSpan(branch, index, ledger, policy, chain.flatMap((item) => item.members), head.start, plan.end) : null;
+		const joined: Plan | null = linked ? planSpan(branch, index, ledger, policy, [...chain.flatMap((item) => item.members), ...plan.members], head.start, plan.end) : null;
 		if (joined && !joined.blocked && (joined.net >= policy.minNetTokens || (merged as Plan).net < policy.minNetTokens)) {
 			chain = [...chain, plan];
 			merged = joined;
