@@ -22,7 +22,8 @@ function build(branch, step) {
 		return;
 	}
 	if (step.compaction) {
-		branch.push({ id: step.id ?? `e${++counter}`, type: "compaction", summary: "摘要", firstKeptEntryId: step.firstKept ?? branch[branch.length - 1]?.id });
+		const visible = branch.findLast((entry) => entry.type === "message" && ["user", "assistant"].includes(entry.message?.role));
+		branch.push({ id: step.id ?? `e${++counter}`, type: "compaction", summary: "摘要", firstKeptEntryId: step.firstKept ?? visible?.id });
 		return;
 	}
 	if (step.raw) {
@@ -84,7 +85,7 @@ function brief(record) {
 	};
 }
 
-function foldSummary(ledger) {
+function foldSummary(ledger, branch) {
 	return {
 		candidates: ledger.candidates.map((item) => ({ key: item.key, id: item.id, anchorCallId: item.anchorCallId, doneCallId: item.doneCallId })),
 		tasks: [...ledger.tasks.values()].map((task) => ({ id: task.id, status: task.status, open: task.open, type: task.type })),
@@ -92,6 +93,7 @@ function foldSummary(ledger) {
 		retentionIds: ledger.retentionIds,
 		omitted: [...ledger.omitted],
 		horizon: ledger.horizon,
+		horizonId: branch[ledger.horizon]?.id ?? null,
 	};
 }
 
@@ -103,7 +105,7 @@ function runEvaluation(branch, payload) {
 	const previous = ledger.retentionIds[ledger.retentionIds.length - 1];
 	const rolled = evaluation.record && previous && !ledger.omitted.has(previous) ? previous : undefined;
 	const last = { kind: "evaluation", trigger, waterTokens: payload.water ?? null, minNetTokens: policy.minNetTokens, verdicts: evaluation.verdicts };
-	return { ledger, policy, evaluation, drafts: prune.draftsFor(evaluation.record, last, rolled, evaluation.text) };
+	return { branch, ledger, policy, evaluation, drafts: prune.draftsFor(evaluation.record, last, rolled, evaluation.text) };
 }
 
 if (scenario === "estimate") {
@@ -113,14 +115,15 @@ if (scenario === "estimate") {
 } else if (scenario === "retention") {
 	out.text = prune.retentionText(payload.tasks ?? [], payload.disclosed ?? 0, payload.keep ?? 10);
 } else if (scenario === "fold") {
-	out.ledger = foldSummary(prune.foldLedger(prune.emptyLedger(), branchOf(payload.steps), 0));
+	const branch = branchOf(payload.steps);
+	out.ledger = foldSummary(prune.foldLedger(prune.emptyLedger(), branch, 0), branch);
 } else if (scenario === "evaluate") {
-	const { ledger, policy, evaluation, drafts } = runEvaluation(branchOf(payload.steps), payload);
+	const { branch, ledger, policy, evaluation, drafts } = runEvaluation(branchOf(payload.steps), payload);
 	out.verdicts = evaluation.verdicts;
 	out.record = brief(evaluation.record);
 	out.text = evaluation.text;
 	out.drafts = drafts.map((draft) => (draft.type === "context_edit" ? `${draft.targetId}:${draft.replacement === null ? "null" : "placeholder"}` : draft.type));
-	out.ledger = foldSummary(ledger);
+	out.ledger = foldSummary(ledger, branch);
 	out.minNetTokens = policy.minNetTokens;
 } else if (scenario === "pairing") {
 	const branch = branchOf(payload.steps);
@@ -130,20 +133,24 @@ if (scenario === "estimate") {
 } else if (scenario === "cold") {
 	const branch = branchOf(payload.steps);
 	const cut = branch.findIndex((entry) => entry.type === "compaction");
-	let hits = 0;
-	for (const entry of branch.slice(0, cut)) {
+	const kept = branch.findLastIndex((entry, at) => at < cut && entry.id === branch[cut]?.firstKeptEntryId);
+	const reads = { hits: 0, tailReads: 0 };
+	for (const [at, entry] of branch.slice(0, cut).entries()) {
 		if (entry.type !== "message" || !entry.message) continue;
 		const content = entry.message.content;
+		const mine = at >= kept ? "tailReads" : "hits";
 		Object.defineProperty(entry.message, "content", { get() {
-			hits += 1;
+			reads[mine] += 1;
 			return content;
 		}, enumerable: true, configurable: true });
 	}
 	const ledger = prune.foldLedger(prune.emptyLedger(), branch, 0);
 	const evaluation = prune.evaluate(branch, ledger, prune.policyOf(payload.settings, payload.window), "in_progress", null);
-	out.hits = hits;
+	out.hits = reads.hits;
+	out.tailReads = reads.tailReads;
 	out.verdicts = evaluation.verdicts;
 	out.record = brief(evaluation.record);
+	out.horizonId = branch[ledger.horizon]?.id ?? null;
 } else if (scenario === "session") {
 	const handlers = {};
 	const commands = {};

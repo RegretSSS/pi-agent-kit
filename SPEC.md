@@ -134,8 +134,9 @@
 - 默认判据只有最小净回收 30000 token（相邻串联凑门槛，链不过退回按簇各算；起点已被剪掉的候选不受门槛扣留）加结构检查（未完成任务足迹从最早一代锚算起，相交则整簇推迟；配对靠构造保证、自检兜底）
 - 区间处置：user 一律保留；assistant 仅当非产物型且全部结果都在区间内才整条省略，否则保留并把非产物结果置换为占位；产物型 = write/edit/命中写盘特征的 bash；其它扩展的 custom_message 省略并计数披露
 - 保留消息全程滚动一条（最近 10 个任务留全文，更早压一行），`details` 带 committed 记录；只写评估记录与保留消息两类条目，锚与候选从 `todo-op` fold；`/prune` 读最近一条评估
-- 与 session-trim 的最小适配（D49-9）：评估时索引只从最近一次 compaction 起建，不碰窗口外冷条目的正文（访问即回读）；behavioral `lints/task_prune_skips_cold_history` 守着
-- 测试面：`tests/task_prune_driver.mjs` + `tests/test_task_prune.py`；pattern `lints/task_prune_commits_via_turn_end_drafts`、`lints/task_prune_presence_lifecycle`；behavioral `lints/task_prune_evaluation_always_recorded`、`lints/task_prune_carried_anchor_not_held`、`lints/task_prune_skips_cold_history`；E2E `lints/task_prune_real_session`
+- 与 session-trim 的最小适配（D49-9）：评估时索引只从最近一次 compaction 的首个保留条目起建，不碰它之前的冷条目的正文（访问即回读）；behavioral `lints/task_prune_skips_cold_history` 守着
+- 与会话压缩的交集（D50-1）：pi 压缩后模型视图 = 压缩摘要 + 从首个保留条目（`firstKeptEntryId`）到压缩点之间的尾段 + 其后的条目；剪裁起点同样落在首个保留条目上。尾段里完成的任务照常剪、不判作废；只有完成结果已被压缩摘要掉的候选才作废（不推迟：它永远剪不了）。终点仍在视图里的历史任务进新的保留消息，已被摘要掉的交给压缩摘要（P3 的确定性摘要接手）；behavioral `lints/task_prune_prunes_kept_tail`（自带还原必红）守着
+- 测试面：`tests/task_prune_driver.mjs` + `tests/test_task_prune.py`；pattern `lints/task_prune_commits_via_turn_end_drafts`、`lints/task_prune_presence_lifecycle`；behavioral `lints/task_prune_evaluation_always_recorded`、`lints/task_prune_carried_anchor_not_held`、`lints/task_prune_skips_cold_history`、`lints/task_prune_prunes_kept_tail`；E2E `lints/task_prune_real_session`
 
 ## 部署（每件完成即部署+实测，独立 commit）
 

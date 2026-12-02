@@ -12,7 +12,7 @@ STEPS = [
     {"id": "a1", "calls": [{"id": "c1", "name": "todo", "args": {"action": "add", "text": "x"}, "ops": [{"op": "add", "id": 1, "text": "x"}]}]},
     {"id": "a2", "calls": [{"id": "c2", "name": "todo", "args": {"action": "status", "id": 1, "status": "in_progress"}, "ops": [{"op": "status", "id": 1, "status": "in_progress", "callId": "c2"}]}]},
     {"id": "a3", "calls": [{"id": "c3", "name": "read", "args": {}, "result": {"fill": 160_000}}]},
-    {"compaction": True},
+    {"compaction": True, "firstKept": "a3"},
     {"id": "a4", "calls": [{"id": "c4", "name": "read", "args": {}, "result": {"fill": 160_000}}]},
     {"id": "a5", "calls": [{"id": "c5", "name": "todo", "args": {"action": "status", "id": 1, "status": "done", "completion": "c"}, "ops": [{"op": "status", "id": 1, "status": "done", "callId": "c5"}]}]},
     {"id": "a6", "calls": [{"id": "c6", "name": "todo", "args": {"action": "add", "text": "y"}, "ops": [{"op": "add", "id": 2, "text": "y"}]}]},
@@ -30,9 +30,9 @@ def problems() -> list[str]:
     out = replay()
     found = []
     if out["hits"] != 0:
-        found.append(f"评估读了 {out['hits']} 次压缩之前条目的正文——session-trim 把窗口外的 content 做成访问即回读,每次评估都会把整条分支的冷 assistant 消息读回一遍再被重裁(aicontest 那种会话一次几秒、几百 MB);压缩之前的条目一律作废或起点被夹到压缩之后,索引只该从压缩点起建")
+        found.append(f"评估读了 {out['hits']} 次首个保留条目之前条目的正文——session-trim 把窗口外的 content 做成访问即回读,每次评估都会把整条分支的冷 assistant 消息读回一遍再被重裁(aicontest 那种会话一次几秒、几百 MB);首个保留条目之前的条目不在模型视图里,索引只该从那里起建")
     if [item["verdict"] for item in out["verdicts"]] != ["pruned"]:
-        found.append(f"跳过冷条目后压缩之后的候选仍应照常剪: {out['verdicts']}")
+        found.append(f"跳过冷条目后,保留尾段里与压缩之后的候选仍应照常剪: {out['verdicts']}")
     return found
 
 

@@ -16,7 +16,7 @@ export type TodoStatus = "pending" | "in_progress" | "done";
 export type Trigger = "in_progress" | "add" | "idle";
 type ContentItem = { type?: string; text?: string; thinking?: string; id?: string; name?: string; arguments?: unknown };
 type Message = { role?: string; content?: unknown; toolCallId?: string; toolName?: string };
-export type BranchEntry = { id: string; type: string; customType?: string; message?: Message; content?: unknown; data?: unknown; details?: unknown };
+export type BranchEntry = { id: string; type: string; customType?: string; message?: Message; content?: unknown; data?: unknown; details?: unknown; firstKeptEntryId?: string };
 export type PruneSettings = { enabled?: boolean; minNetTokens?: number; historyKeep?: number; requirePressure?: boolean; peakBudgetTokens?: number | null; idleTurns?: number; productiveTools?: string[]; bashWritePatterns?: string[] };
 export type PrunePolicy = { enabled: boolean; minNetTokens: number; historyKeep: number; requirePressure: boolean; peakBudgetTokens: number | null; idleTurns: number; productive: ReadonlySet<string>; bashWrites: readonly RegExp[] };
 export type TodoOp = { op: "add"; id: number; text: string; type?: TodoType } | { op: "status"; id: number; status: TodoStatus; callId?: string; completion?: string } | { op: "archive"; ids: number[] } | { op: "clear" };
@@ -97,10 +97,15 @@ export function parseTodoOp(data: unknown): TodoOp | null {
 	return null;
 }
 
+function keptFrom(branch: BranchEntry[], index: number, keptId: string | undefined): number {
+	const at = branch.findLastIndex((entry) => entry.id === keptId);
+	return at >= 0 && at < index ? at : index + 1;
+}
+
 export function foldLedger(ledger: Ledger, branch: BranchEntry[], from: number): Ledger {
 	for (let index = from; index < branch.length; index++) {
 		const entry = branch[index];
-		if (entry.type === "compaction") ledger.horizon = index + 1;
+		if (entry.type === "compaction") ledger.horizon = keptFrom(branch, index, entry.firstKeptEntryId);
 		else if (entry.type === "message") {
 			if (entry.message?.role === "user") ledger.idleTurns = 0;
 		} else if (entry.type === "custom_message") {
@@ -415,8 +420,7 @@ export function evaluate(branch: BranchEntry[], ledger: Ledger, policy: PrunePol
 	const live: Placed[] = [];
 	for (const candidate of ledger.candidates) {
 		const placed = placeCandidate(branch, index, candidate, ledger.horizon);
-		if (!placed) verdicts.push({ id: candidate.id, key: candidate.key, verdict: "invalid", reason: "完成结果在会话压缩之前或端点回扫失败" });
-		else if (placed.end < ledger.horizon) verdicts.push({ id: candidate.id, key: candidate.key, verdict: "invalid", reason: "已在会话压缩之前" });
+		if (!placed) verdicts.push({ id: candidate.id, key: candidate.key, verdict: "invalid", reason: "完成结果已被会话压缩摘要掉" });
 		else live.push({ candidate, start: placed.start, end: placed.end });
 	}
 	ledger.candidates = live.map((member) => member.candidate);
@@ -493,7 +497,7 @@ export function history(ledger: Ledger, branch: BranchEntry[], fresh: TaskRecord
 	for (const record of ledger.committed) {
 		for (const task of record.tasks) {
 			const at = branch.findIndex((entry) => entry.id === task.endId);
-			if (at === -1 || at > ledger.horizon) past.push(task);
+			if (at === -1 || at >= ledger.horizon) past.push(task);
 		}
 	}
 	return [...past, ...fresh];

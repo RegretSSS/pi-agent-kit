@@ -204,19 +204,50 @@ def test_unfinished_footprint_inside_interval_defers_until_it_completes() -> Non
     assert not {"a3", "a5", "a7"} & set(view_ids(out))
 
 
-def test_compaction_clamps_start_to_after_the_cut() -> None:
-    out = drive("evaluate", {"steps": [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), {"compaction": True}, turn("a4", heavy("c_b2")), turn("a5", marked("c_done1", 1, "done", "c")), turn("a6", added("c_add2", 2, "y"))]})
-    assert out["record"]["tasks"][0]["startId"] == "a4" and "a3" not in out["record"]["omitted"] and "a4" in out["record"]["omitted"]
+def test_compaction_clamps_start_to_the_kept_tail() -> None:
+    head = [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1"))]
+    tail = [turn("a4", heavy("c_b2")), turn("a5", marked("c_done1", 1, "done", "c")), turn("a6", added("c_add2", 2, "y"))]
+    at_anchor = drive("evaluate", {"steps": [*head, {"compaction": True, "firstKept": "a2"}, *tail]})["record"]
+    assert at_anchor["tasks"][0]["startId"] == "a2" and at_anchor["omitted"] == ["a2", "e5", "a3", "e6", "a4", "e8", "a5", "e10"] and at_anchor["replaced"] == []
+    past_anchor = drive("evaluate", {"steps": [*head, {"compaction": True}, *tail]})["record"]
+    assert past_anchor["tasks"][0]["startId"] == "a3" and past_anchor["omitted"] == ["a3", "e6", "a4", "e8", "a5", "e10"] and past_anchor["replaced"] == []
 
 
-def test_evaluation_never_reads_entries_before_the_last_compaction() -> None:
+def test_compaction_without_a_kept_tail_starts_right_after_the_cut() -> None:
+    gone = [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), turn("a4", marked("c_done1", 1, "done", "c"))]
+    for cut in ({"id": "cut", "compaction": True, "firstKept": "cut"}, {"id": "cut", "compaction": True, "firstKept": "nowhere"}, {"raw": {"id": "cut", "type": "compaction", "summary": "摘要"}}):
+        out = drive("fold", {"steps": [*gone, cut, turn("a5", added("c_add2", 2, "y"))]})
+        assert out["ledger"]["horizonId"] == "a5" and [item["verdict"] for item in drive("evaluate", {"steps": [*gone, cut, turn("a5", added("c_add2", 2, "y"))]})["verdicts"]] == ["invalid"], cut
+
+
+def test_evaluation_never_reads_entries_before_the_kept_tail() -> None:
     steps = [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), {"compaction": True}, turn("a4", heavy("c_b2")), turn("a5", marked("c_done1", 1, "done", "c")), turn("a6", added("c_add2", 2, "y"))]
     out = drive("cold", {"steps": steps})
-    assert out["hits"] == 0
+    assert (out["hits"], out["tailReads"] > 0, out["horizonId"]) == (0, True, "a3")
     assert [(item["verdict"], item.get("reason")) for item in out["verdicts"]] == [("pruned", None)]
-    assert out["record"]["tasks"][0]["startId"] == "a4" and "a4" in out["record"]["omitted"]
-    stale = drive("cold", {"steps": [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), turn("a4", marked("c_done1", 1, "done", "c")), {"compaction": True}, turn("a5", added("c_add2", 2, "y"))]})
-    assert stale["hits"] == 0 and (stale["verdicts"][0]["verdict"], stale["verdicts"][0]["reason"]) == ("invalid", "完成结果在会话压缩之前或端点回扫失败")
+    assert out["record"]["tasks"][0]["startId"] == "a3" and "a3" in out["record"]["omitted"] and out["record"]["replaced"] == []
+
+
+def test_task_finished_inside_the_kept_tail_is_pruned_not_discarded() -> None:
+    gone = [user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_b1")), turn("a4", marked("c_done1", 1, "done", "结论"))]
+    kept = drive("cold", {"steps": [*gone, {"id": "cut", "compaction": True, "firstKept": "a3"}, turn("a5", added("c_add2", 2, "y"))]})
+    assert [(item["verdict"], item.get("reason")) for item in kept["verdicts"]] == [("pruned", None)]
+    assert kept["record"]["tasks"][0]["startId"] == "a3" and kept["record"]["omitted"] == ["a3", "e6", "a4", "e8"] and kept["horizonId"] == "a3"
+    assert (kept["hits"], kept["tailReads"] > 0) == (0, True)
+    summarized = drive("cold", {"steps": [*gone, {"id": "cut", "compaction": True, "firstKept": "cut"}, turn("a5", added("c_add2", 2, "y"))]})
+    assert [(item["verdict"], item.get("reason")) for item in summarized["verdicts"]] == [("invalid", "完成结果已被会话压缩摘要掉")]
+    assert (summarized["hits"], summarized["tailReads"], summarized["record"]) == (0, 0, None)
+
+
+def test_history_keeps_tasks_whose_end_survives_the_compaction() -> None:
+    past = {"raw": {"id": "r1", "type": "custom_message", "customType": "task-prune.retention", "content": "旧", "display": True, "details": {"kind": "committed", "trigger": "in_progress", "tasks": [{"key": "k1", "id": 1, "text": "历史任务", "type": "explore", "completion": "历史的结论", "anchorCallId": "c_in_old", "doneCallId": "c_done_old", "startId": "e2", "endId": "end1", "changes": []}], "omitted": ["e2"], "replaced": [], "disclosed": 0, "netTokens": 50000, "chains": 1}}}
+    end = {"raw": {"id": "end1", "type": "message", "message": {"role": "toolResult", "toolCallId": "c_done_old", "content": [{"type": "text", "text": "#1 → done"}]}}}
+    fresh = [turn("a1", added("c_add2", 2, "第二个")), *task(2, "2", 160000, "结论二"), turn("a9", added("c_add3", 3, "z"))]
+    cut = {"id": "cut", "compaction": True, "firstKept": "ask"}
+    kept = drive("evaluate", {"steps": [user(), past, {"id": "ask", "user": "继续"}, end, cut, *fresh]})
+    assert "## 已完成任务 #1 — 历史任务" in kept["text"] and "完成描述:历史的结论" in kept["text"] and "结论二" in kept["text"]
+    summarized = drive("evaluate", {"steps": [user(), past, end, {"id": "ask", "user": "继续"}, cut, *fresh]})
+    assert "历史任务" not in summarized["text"] and "结论二" in summarized["text"]
 
 
 def test_rolling_retention_leaves_one_message_with_history() -> None:

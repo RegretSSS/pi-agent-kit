@@ -463,6 +463,13 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D49-6 闲置触发必须配压力闸且登记轮不计数**:`idleTurns` 只在 `requirePressure` 开时累计,从登记之后的 assistant 轮起算,用户消息清零。
 - **D49-7 行数口径**:变更清单的行数按换行计,结尾换行不算一行。
 - **D49-8 类型修正**:`tsc --noEmit`(strict)对循环里 `let merged` 的流类型推断成环(`reach`/`linked`/`joined` 全成 any);改为从 `chain` 末成员取终点、`joined` 显式标注、`inside` 改成类型谓词收窄 `number | undefined`。`lints/extension_types_check` 抓的——driver 裸跑 strip-types 不查类型,单元测试全绿不代表能过 tsc。
-- **D49-9 评估不碰压缩之前的冷条目(12-02)**:索引只从最近一次 compaction 起建。此前 `indexBranch` 读整条分支每条 assistant 的 `content`,与 session-trim 的「访问即回读」叠加,大.session 上每次评估都把全部冷 assistant 消息读回一遍再重裁;候选在压缩之前本来一律作废或起点被夹到压缩之后。`lints/task_prune_skips_cold_history` 与单元测试钉着(恢复全分支索引实测读了 6 次)。
+- **D49-9 评估不碰压缩之前的冷条目(12-02)**:索引只从最近一次 compaction 起建。此前 `indexBranch` 读整条分支每条 assistant 的 `content`,与 session-trim 的「访问即回读」叠加,大.session 上每次评估都把全部冷 assistant 消息读回一遍再重裁;候选在压缩之前本来一律作废或起点被夹到压缩之后。`lints/task_prune_skips_cold_history` 与单元测试钉着(恢复全分支索引实测读了 6 次)。起点由 D50-1 修正为「最近一次 compaction 的首个保留条目」。
 - **测试面**:`tests/task_prune_driver.mjs` + `tests/test_task_prune.py`(24 条,裸 node);pattern `lints/task_prune_commits_via_turn_end_drafts`(提交点只在 turn_end、带回 event.entries、不返回 continue、压缩中不提交、不直接写 session)、`lints/task_prune_presence_lifecycle`(在场信号在工厂体发布、shutdown 撤回、todo 按在场判 completion);behavioral `lints/task_prune_evaluation_always_recorded`、`lints/task_prune_carried_anchor_not_held`;E2E `lints/task_prune_real_session`(真 pi 一次性模式三段:新会话、`--session` 续接两次;断言省略 6 条、置换 1 条、滚动 1 条、模型视图里大结果消失、配对完整、write 真落盘;草稿顺序颠倒与不剪裁两种变异实测红)。
 - **部署**:未部署。todo 的工具 schema 变了,在跑实例要重启才生效;部署时机与用户约。策划文件 `docs/task-prune-plan.md` 的七处细化已回写并标「P0 实现细化,12-01」。
+
+## D50(task-prune P0 实现的修正,2026-12-02,pi-backend 三路审计 `ple/analysis/13` 的 P1)
+
+- **D50-1 压缩之后从首个保留条目起算,不从压缩点之后起算(修 A1)**:D49-9 把最近一次 compaction 之前全当冷条目,与 pi 的投影不符——`buildContextEntries` 在压缩后保留「压缩摘要 + 从 `firstKeptEntryId` 到压缩点之间的尾段 + 其后的条目」,`keepRecentTokens` 默认 2 万,尾段必有。后果三条:完成结果落在尾段里的任务被判作废并永久移出候选,那段过程再也不会被任务级剪裁(实测:同一场景净回收少算一半,39908 对 79900);锚在尾段里的候选起点被夹到压缩之后;终点在尾段里的历史任务被剔出新的保留消息。改法:`foldLedger` 的 horizon 取 compaction 的 `firstKeptEntryId` 在它之前的下标(找不到、等于自己或没有这个字段 → 压缩之后的第一条);`history()` 的比较含等号;评估里「终点早于 horizon」的分支成了死代码(完成结果在索引里就在 horizon 之后),删掉;作废只留「完成结果已被会话压缩摘要掉」一种。
+- **D50-1 的两条裁定**:①已被压缩摘要掉的候选作废而不是推迟——它永远剪不了,留着只会每次触发重评(审计 C7 的这一案不采纳);②终点已被摘要掉的历史任务不重写进保留消息,交给压缩摘要,确定性全文摘要留给 P3。
+- **D50-1 不做的**:pi 的切点只落在可见的 user/assistant 消息上,从不在工具结果上切(`compaction.js` 的 `findValidCutPoints`),「尾段第一条是一条没有助手的工具结果」不会出现,不为它加代码;driver 的默认切点改成同一形态(压缩前最后一条可见消息),人造切点仍可用 `firstKept` 指定。
+- **D50-1 的守卫**:behavioral `lints/task_prune_prunes_kept_tail`——尾段里完成的任务照常剪、起点落在首个保留条目上;**自带还原必红**:每次运行都在临时目录里把起点还原成「压缩之后」重放同一场景,坏行为不重现就报(修复前的源码上实测红)。单元测试 24 → 27 条(改写两条、新增三条),四条在修复前的源码上实测红。
