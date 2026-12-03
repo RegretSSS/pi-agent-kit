@@ -1,23 +1,55 @@
-import factory, { gaugeLine } from "../extensions/context-gauge.ts";
+import { register } from "node:module";
+import factory, { closingAt, ddlLine, gaugeLine, parseDDL } from "../extensions/context-gauge.ts";
+
+register(new URL("./typebox_shim.mjs", import.meta.url));
+
+const RealDate = Date;
+let now = RealDate.now();
+globalThis.Date = class extends RealDate {
+	constructor(...args) {
+		super(...(args.length ? args : [now]));
+	}
+	static now() {
+		return now;
+	}
+};
 
 const [scenario, payload] = process.argv.slice(2);
 const p = JSON.parse(payload || "{}");
 const out = {};
 
-if (scenario === "line") {
-	out.line = gaugeLine(p.tokens, p.contextWindow);
+if (p.now !== undefined) now = p.now;
+if (scenario === "parse") {
+	out.deadline = parseDDL(p.text, new Date(p.now));
+} else if (scenario === "ddlLine") {
+	out.line = ddlLine({ start: p.start, deadline: p.deadline }, p.now);
+} else if (scenario === "closingAt") {
+	out.at = closingAt({ start: p.start, deadline: p.deadline });
+} else if (scenario === "line") {
+	out.line = gaugeLine(p.tokens, p.contextWindow, new Date(), p.ddl ?? null);
 } else if (scenario === "attach") {
 	const handlers = {};
 	const statuses = [];
+	const tools = {};
 	const pi = {
 		on: (event, handler) => {
 			handlers[event] = handler;
+		},
+		registerTool: (tool) => {
+			tools[tool.name] = tool;
 		},
 	};
 	await factory(pi);
 	const results = [];
 	let turn = 0;
+	const sets = [];
 	for (const step of p.steps) {
+		now = step.now ?? RealDate.now();
+		if ("set" in step) {
+			const result = await tools.setDDL.execute("call", step.set === null ? {} : { deadline: step.set });
+			sets.push(result.content[0].text);
+			continue;
+		}
 		if (step.turnStart) {
 			turn += 1;
 			await handlers["turn_start"]?.({ type: "turn_start", turnIndex: turn, timestamp: 0 });
@@ -51,6 +83,7 @@ if (scenario === "line") {
 	}
 	out.results = results;
 	out.statuses = statuses;
+	out.sets = sets;
 }
 
 console.log(JSON.stringify(out));

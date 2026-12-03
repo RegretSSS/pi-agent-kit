@@ -10,7 +10,7 @@
 - **todo**:待办清单,同时刻仅一个 in_progress;done 只留最近 3 条、pending 只留最近 40 条,更旧的自动沉降,完成数是累计值;每条是一行能被标 done 的动作,不是日志;状态逐操作增量落盘(一次操作一条,不再整表重写),旧的整表快照仍可读
 - **task-prune**:任务级上下文剪裁——todo 任务标 done 后,下一次任务开工或登记时把它的过程条目(从 in_progress 调用到 done 结果)从模型视图里确定性剪掉(不调模型;最小净回收 3 万 token,相邻小任务串联凑门槛),换成一条滚动的「任务边界保留段」(任务名、一句完成描述、原始区间、变更清单);产物型调用(write/edit/写盘 bash)及其结果保留,非产物结果置换为占位,用户消息一律不动,原始条目留在会话文件里;todo 的 `done` 在本扩展在场时要求 `completion`(一句话结论,`todo.requireCompletion` 可改);`taskPrune.*` 可调阈值与开关,`/prune` 看暗账(D49;设计见 `docs/task-prune-plan.md`)
 - **compact 闭环**:模型在自然工作边界自主发起压缩(摘要强制携带 `<fold-index>` 索引头,单活代际链,蒸馏并集),压缩完成自动注入 `[compact 完成]` 续作唤醒词(按 fold-index 重定位,willRetry 时不扰)
-- **context-gauge 自主运行监控**:工具结果按需附加水位+时钟行(15min 时间档/5% 水位档/30% 提示 50% 催压缩/50% 后每工具直报);不再自绘 TUI 状态栏,pi 原生 footer 够用——频控对齐 CC gauge_hook
+- **context-gauge 自主运行监控**:工具结果按需附加水位+时钟行(5min 时间档/5% 水位档/30% 提示 50% 催压缩/50% 后每工具直报);`setDDL` 设期限后时钟段换成「已过/剩余」(收尾窗每个工具结果都报);不再自绘 TUI 状态栏,pi 原生 footer 够用——频控对齐 CC gauge_hook
 - **pi-guard**:每条 bash 命令跑在各自的 cgroup scope 里(slice 聚合内存硬顶、禁 swap),对失控的临时脚本判型——空转热循环即停、附证据并删掉它的输出转存件,无界累积被内核终止时在回执里说明,合法大内存与缓慢增长只标注不动;systemd 不可用时降级为仅观测
 - **quiet-tui**:工具调用折叠成单行(自写;同一实测台 101 行 → 18 行),codemode 也收(脚本首行 + 嵌套调用进度一行),思考+工具循环收成一行概览(`▸ 思考 ×N · 工具 ×M · 时长`),点击展开,展开的思考段点正文行收起,Ctrl+T 显示全部思考时回到单行(D37);鼠标点遍每一行都命中所属行、不抛(D38);正文是分界、同一段正文只封口一次,其后的调用并进同一组(D40);概览语言跟用户提问走(中文「思考 ×N · 工具 ×M」/英文 `Thinking ×N · Tools ×M`,`quietTui.language` 可强制,D41);Ctrl+O 展开时委托回 pi 原渲染器;只改显示,不改 schema、模型可见结果不变
 - **thinking-effort**:anthropic 预算模式下 pi 把 max/xhigh 折成 high(预算 16384);模型自己声明了这两档的 effort 映射时,改发 `adaptive` + `output_config.effort`(D39;magpie 的 GLM 选 max 就记成 max,不再记成 high)
