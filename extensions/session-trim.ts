@@ -169,8 +169,7 @@ function readBack(store: ColdStore, entry: TrimEntry): TrimEntry | undefined {
 	try {
 		store.offsets ??= scan(store.file);
 		const offset = store.offsets.get(entry.id);
-		if (offset === undefined) return undefined;
-		const real = readLine(store.file, offset);
+		const real = offset === undefined ? undefined : readLine(store.file, offset);
 		if (real?.id === entry.id) {
 			store.stale = false;
 			return real;

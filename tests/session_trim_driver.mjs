@@ -365,6 +365,37 @@ async function edge(source) {
 	};
 }
 
+async function late(source) {
+	const mod = await trimModule(source);
+	const { SessionManager } = await live();
+	const notes = [];
+	const settings = { getSettings: () => ({ sessionTrim: { keepCompactions: 1, minEntries: 10 } }), hooks: { rearm: () => {}, warn: (text) => notes.push(text) } };
+	const dir = join(spec.dir, "late");
+	mkdirSync(dir, { recursive: true });
+	const sm = SessionManager.create(dir, join(dir, "sessions"));
+	const say = (text) => sm.appendMessage({ role: "user", content: [{ type: "text", text }], ...stamp() });
+	const held = (id) => JSON.parse(JSON.stringify(sm.getEntry(id).message.content));
+	for (let n = 0; n < 14; n++) say(`早 ${n}`);
+	const earlyId = sm.getLeafId();
+	const earlyWhole = held(earlyId);
+	say("第一次压缩从这里保留");
+	sm.appendCompaction("第一段", sm.getLeafId(), 1);
+	say("第一次的窗口里");
+	const first = await trim(mod, sm, { notify: () => {} }, settings);
+	const earlyCold = coldNow(sm.getEntry(earlyId));
+	const earlyBack = isDeepStrictEqual(held(earlyId), earlyWhole);
+	const targetId = say("偏移表建好之后才追加");
+	const targetWhole = held(targetId);
+	say("第二次压缩从这里保留");
+	sm.appendCompaction("第二段", sm.getLeafId(), 1);
+	say("第二次的窗口里");
+	const second = await trim(mod, sm, { notify: () => {} }, settings);
+	const cold = coldNow(sm.getEntry(targetId));
+	const whole = isDeepStrictEqual(held(targetId), targetWhole);
+	const stillWhole = isDeepStrictEqual(held(earlyId), earlyWhole);
+	return { first, earlyCold, earlyBack, second, cold, whole, stillWhole, warns: notes.filter((text) => text.includes("读不回来")).length };
+}
+
 async function fixture() {
 	const { SessionManager } = await live();
 	mkdirSync(spec.cwd, { recursive: true });
@@ -397,4 +428,5 @@ if (scenario === "pure") out.pure = await pure(spec.source);
 else if (scenario === "real") out.real = await real(spec.source);
 else if (scenario === "fixture") out.fixture = await fixture();
 else if (scenario === "edge") out.edge = await edge(spec.source);
+else if (scenario === "late") out.late = await late(spec.source);
 process.stdout.write(JSON.stringify(out));
