@@ -125,7 +125,7 @@
 
 - 加载完(`session_start`)、每次压缩后(`session_compact`,溢出重试除外)、每次导航后(`session_tree`)把内存里的会话裁到「最近 K 次压缩」(默认 3):窗口从最近第 K 次压缩的首个保留条目起到叶子,窗口里的条目原样留在内存里;窗口外的条目换成骨架,正文/摘要/工具结果/自定义数据在首次访问时按行偏移从 jsonl 读回——统计、会话树、fork、导出仍是全量;文件不动
 - 自适应:窗口前的前缀不超过 3000 条(`sessionTrim.minEntries`)不裁;没有压缩不裁;`sessionTrim.enabled: false` 关闭;只裁落盘会话;一次大笔回读(200 条起)后 2 秒自动重裁,读后内存回落
-- 发给模型的消息、档位、模型、会话名、标签、todo、条目数、底栏累计必须逐项不变——`lints/session_trim_keeps_context`、`tests/test_session_trim.py` 与 E2E `lints/session_trim_real_session` 守着;换会话后仍要裁、`get_session_stats` 仍是全量、压缩后再裁——E2E `lints/session_trim_after_session_switch` 守着;quiet-tui 重建只读窗口——`lints/quiet_tui_loop_fold` 守着
+- 发给模型的消息、档位、模型、会话名、标签、todo、条目数、底栏累计必须逐项不变——`lints/session_trim_keeps_context`、`tests/test_session_trim.py` 与 E2E `lints/session_trim_real_session` 守着;换会话后仍要裁、`get_session_stats` 仍是全量、压缩后再裁——E2E `lints/session_trim_after_session_switch` 守着;quiet-tui 重建只读窗口——`lints/quiet_tui_loop_fold` 守着;窗口外的条目都要读得回原样正文,跨 1 MiB 边界的行也算——`lints/session_trim_reads_across_megabytes` 守着
 
 ## D49 · task-prune 扩展 `extensions/task-prune.ts`（2026-12-01，P0 未部署）
 

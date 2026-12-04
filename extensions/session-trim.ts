@@ -120,7 +120,7 @@ function scan(file: string): Map<string, number> {
 				if (id !== undefined) offsets.set(id, base + from);
 				from = nl + 1;
 			}
-			carry = data.subarray(from);
+			carry = from === data.length ? NOTHING : Buffer.from(data.subarray(from));
 			base += from;
 		}
 	} catch {

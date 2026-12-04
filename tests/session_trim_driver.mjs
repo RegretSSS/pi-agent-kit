@@ -20,6 +20,7 @@ const piUsage = () => import(pathToFileURL(join(process.env.PI_PACKAGE_ROOT, "di
 const KINDS = ["name", "record", "thinking", "model", "user", "call", "result", "compaction", "call", "result", "call", "result", "compaction", "call", "result", "call", "result", "compaction", "call", "result", "answer"];
 const FIRST_KEPT = { 7: "e5", 12: "e10", 17: "e15" };
 const TYPES = { name: "session_info", record: "custom", thinking: "thinking_level_change", model: "model_change", compaction: "compaction", user: "message", call: "message", result: "message", answer: "message" };
+const MEGABYTE = 1024 * 1024;
 
 function script(firstKept = FIRST_KEPT) {
 	return KINDS.map((kind, index) => ({ id: `e${index}`, parentId: index ? `e${index - 1}` : null, type: TYPES[kind], customType: kind === "record" ? "subagents:record" : undefined, firstKeptEntryId: firstKept[index], kind }));
@@ -318,6 +319,52 @@ async function real(source) {
 	return out;
 }
 
+async function edge(source) {
+	const mod = await trimModule(source);
+	const { SessionManager } = await live();
+	const notes = [];
+	const hooks = { rearm: () => {}, warn: (text) => notes.push(text) };
+	const dir = join(spec.dir, "edge");
+	mkdirSync(dir, { recursive: true });
+	const sm = SessionManager.create(dir, join(dir, "sessions"));
+	const file = sm.getSessionFile();
+	const say = (text) => sm.appendMessage({ role: "user", content: [{ type: "text", text }], ...stamp() });
+	const size = () => statSync(file).size;
+	say("x");
+	const one = size();
+	say("xx");
+	const fixed = size() - one - 2;
+	const at = MEGABYTE - 300;
+	say("x".repeat(at - size() - fixed));
+	const start = size();
+	const target = say("x".repeat(2000 - fixed));
+	const line = size() - start;
+	for (; size() < 2 * MEGABYTE + 65536; ) say("y".repeat(60000));
+	const bytes = readFileSync(file);
+	const from = bytes.lastIndexOf(10, MEGABYTE - 1) + 1;
+	const until = bytes.indexOf(10, MEGABYTE);
+	const straddles = from === start && until === start + line - 1 && JSON.parse(bytes.subarray(from, until).toString("utf8")).id === target;
+	sm.appendCompaction("只留最后一条", sm.getLeafId(), 1);
+	const settings = { getSettings: () => ({ sessionTrim: { keepCompactions: 1, minEntries: 10 } }), hooks };
+	const path = sm.getBranch();
+	const anchor = mod.planOf(path, mod.policyOf(settings.getSettings().sessionTrim));
+	const warm = new Set(path.slice(anchor ?? path.length).map((entry) => entry.id));
+	const full = new Map(sm.getEntries().map((entry) => [entry.id, JSON.parse(JSON.stringify(entry))]));
+	const report = await trim(mod, sm, { notify: () => {} }, settings);
+	const outside = sm.getEntries().filter((entry) => !warm.has(entry.id));
+	const cold = outside.filter(coldNow).length;
+	const whole = new Map(outside.map((entry) => [entry.id, isDeepStrictEqual(JSON.parse(JSON.stringify(entry)), full.get(entry.id))]));
+	return {
+		ready: { straddles, line, fullBlock: bytes.length - MEGABYTE >= MEGABYTE },
+		report,
+		outside: outside.length,
+		cold,
+		whole: whole.get(target),
+		others: [...whole].filter(([id, same]) => id !== target && !same).length,
+		warns: notes.filter((text) => text.includes("读不回来")).length,
+	};
+}
+
 async function fixture() {
 	const { SessionManager } = await live();
 	mkdirSync(spec.cwd, { recursive: true });
@@ -349,4 +396,5 @@ let out = {};
 if (scenario === "pure") out.pure = await pure(spec.source);
 else if (scenario === "real") out.real = await real(spec.source);
 else if (scenario === "fixture") out.fixture = await fixture();
+else if (scenario === "edge") out.edge = await edge(spec.source);
 process.stdout.write(JSON.stringify(out));
