@@ -22,7 +22,8 @@ NAME = "quiet_tui_fullscreen_session"
 PROVIDER = "quiettuifull"
 COMMANDS = ["printf 'OUT_ONE\\n'; exit 0", "printf 'OUT_TWO\\n'; exit 3", "printf 'OUT_THREE\\n'; exit 0"]
 FINAL = "QUIET_TUI_FULLSCREEN_DONE"
-FOOTER = ") scripted"
+SPARE_PROVIDER = "quiettuispare"
+FOOTER = f"({PROVIDER}) scripted"
 PASSAGE_HEAD = "先看第一段输出"
 PASSAGE_BODY = "看完输出再决定下一步"
 NARRATION = "第一条看完了,说一句再跑下一条"
@@ -139,7 +140,9 @@ def prepare(work: Path, package_root: Path, port: int) -> tuple[list[str], dict,
         path.mkdir(parents=True)
     os.symlink(package_root / "node_modules" / "typebox", ext / "node_modules" / "typebox")
     shutil.copyfile(ROOT / "extensions" / "quiet-tui.ts", ext / "quiet-tui.ts")
-    (agent / "models.json").write_text(json.dumps({"providers": {PROVIDER: {"baseUrl": f"http://127.0.0.1:{port}/v1", "api": "openai-completions", "apiKey": "scripted", "models": [{"id": "scripted"}]}}}))
+    scripted = {"baseUrl": f"http://127.0.0.1:{port}/v1", "api": "openai-completions", "apiKey": "scripted", "models": [{"id": "scripted"}]}
+    spare = {"baseUrl": "http://127.0.0.1:1/v1", "api": "openai-completions", "apiKey": "unused", "models": [{"id": "unused"}]}
+    (agent / "models.json").write_text(json.dumps({"providers": {PROVIDER: scripted, SPARE_PROVIDER: spare}}))
     (agent / "settings.json").write_text(json.dumps({"hideThinkingBlock": True, "quietStartup": True}))
     flags = ["--no-extensions", "-e", str(ext / "quiet-tui.ts"), "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files"]
     env = {"HOME": str(home), "PI_CODING_AGENT_DIR": str(agent), "TMPDIR": str(scratch / "tmp"), "TERM": "xterm-256color"}
@@ -150,12 +153,12 @@ def fullscreen_session(pi: str, server: ThreadingHTTPServer, work: Path, package
     flags, env, scratch = prepare(work, package_root, server.server_address[1])
     leader, follower = pty.openpty()
     fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("HHHH", LINES, COLUMNS, 0, 0))
-    process = subprocess.Popen([pi, "--provider", PROVIDER, "--model", "scripted", "--offline", *flags], stdin=follower, stdout=follower, stderr=follower, cwd=scratch, env={**os.environ, **env}, start_new_session=True)
+    process = subprocess.Popen([pi, "--provider", PROVIDER, "--model", "scripted", "--offline", *flags], stdin=follower, stdout=follower, stderr=follower, cwd=scratch, env={**env, "PATH": os.environ["PATH"]}, start_new_session=True)
     os.close(follower)
     terminal = Terminal(process.pid, leader)
     try:
         if not terminal.wait(FOOTER, 90):
-            return [f"全屏实例 90 秒内没有画出底栏;输出末尾: {terminal.text()[-500:]!r}"]
+            return [f"全屏实例 90 秒内未看到底栏标记 {FOOTER!r};输出末尾: {terminal.text()[-500:]!r}"]
         deadline = time.time() + 30
         while time.time() < deadline and not terminal.settled():
             pass
