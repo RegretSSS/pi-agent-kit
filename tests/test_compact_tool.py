@@ -38,6 +38,16 @@ def test_wakeup_injected_after_compact() -> None:
     assert "水位触发" in out["sent"][0]
 
 
+def test_wakeup_points_at_the_index_only_when_the_summary_has_one() -> None:
+    calls = {"reason": "threshold", "willRetry": False, "sessionFile": "/x.jsonl"}
+    indexed = drive("wakeup", dict(calls, summary="<fold-index>\n- topic | m1-m2 | key fact\n</fold-index>\n正文"))["sent"][0]
+    plain = drive("wakeup", dict(calls, summary="只有正文"))["sent"][0]
+    assert "按摘要头部的 fold-index" in indexed and "没有 fold-index" not in indexed
+    assert "按摘要头部的" not in plain and "摘要里没有 fold-index" in plain and "/x.jsonl" in plain and "read/grep" in plain
+    bare = drive("wakeup", {"reason": "threshold", "willRetry": False})["sent"][0]
+    assert "摘要里没有 fold-index" in bare and "本会话文件" not in bare
+
+
 def test_wakeup_manual_reason_labeled() -> None:
     out = drive("wakeup", {"reason": "manual", "willRetry": False})
     assert "手动 /compact" in out["sent"][0]

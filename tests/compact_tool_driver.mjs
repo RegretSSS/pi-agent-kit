@@ -24,7 +24,7 @@ if (scenario === "instructions") {
 	await factory(pi);
 	if (!handlers["session_compact"]) throw new Error("no session_compact handler");
 	await handlers["session_compact"](
-		{ reason: payload.reason ?? "threshold", willRetry: payload.willRetry ?? false },
+		{ reason: payload.reason ?? "threshold", willRetry: payload.willRetry ?? false, ...(payload.summary === undefined ? {} : { compactionEntry: { summary: payload.summary } }) },
 		{ sessionManager: { getSessionFile: () => payload.sessionFile ?? null } },
 	);
 	out.sentSync = sent.length;

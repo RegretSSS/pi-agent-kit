@@ -13,7 +13,7 @@ def main() -> int:
         return 1
     source = path.read_text(errors="ignore")
     violations = []
-    handler = re.search(r'pi\.on\("session_compact".{0,600}?\n\t\}\);', source, re.DOTALL)
+    handler = re.search(r'pi\.on\("session_compact".{0,900}?\n\t\}\);', source, re.DOTALL)
     if not handler:
         violations.append("缺 session_compact 唤醒 handler——compact 吃掉工作状态后模型失忆,无人拉回")
     else:
