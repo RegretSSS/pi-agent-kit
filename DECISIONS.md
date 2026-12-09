@@ -500,3 +500,9 @@ SPEC 未覆盖处的自行决策记录。格式:编号、决策、理由。
 - **D53-1 的修法**:夹具的 `models.json` 固定放两个 provider——脚本服务器那个,和一个地址指向 `127.0.0.1:1`、不会被选中的哑 provider(`--provider` 仍显式选脚本服务器);等待标记收紧成 `(<provider>) <model>`。pi 只拿夹具自己的环境(`HOME`、`PI_CODING_AGENT_DIR`、`TMPDIR`、`TERM`)加 `PATH`,不再继承外层环境:可用的 provider 只由夹具决定,外层环境里的密钥、代理、WSL 变量都进不来。
 - **D53-1 的守卫**:lint 自带的前提——去掉哑 provider,lint 自己的环境里可用 provider 只剩一个——本机实测底栏仍显示模型名,但等不到带前缀的标记,91 秒后失败。剥掉外层的 `ANTHROPIC_AUTH_TOKEN` 单跑:修复前 91 秒红,修复后连跑三次都绿(13、10、11 秒),每次走完模型应答、鼠标展开与收起。
 - **D53 不做的**:不改成只等模型名——底栏画没画出来要靠一个只出现在底栏的标记来证明,裸的模型名匹配到别的行也算过;不给 pi 的子进程写更长的环境白名单;不立新 lint——问题出在这条 lint 自己的夹具上,修在原地。
+
+## D54(Astra 静态审计的五处修复,2026-12-09,issue #1)
+
+- **D54-1 复核计票读的字段与 schema 不一致**:`skills/subagent-workflows/SKILL.md` 对抗验证一段拿 §3 的 `VERDICT`(`holds`/`why`)当 schema,计票却读 `v.refuted`,`!undefined` 恒真——照抄的脚本每一票都算存活。改:这一段用自己的 `REFUTATION`(`refuted`/`why`),计票只认显式的 `false`(`null` 与缺字段都不算支持)。同一段补上盲审的边界:memory 扩展在场时,只要桶里有条目,新 agent 的系统提示就带着两桶的记忆索引,首条 user 消息还会自动召回(`extensions/memory.ts` 的 `before_agent_start`,项目按 cwd 认,没有按 agent 关闭的开关;子会话各自加载一份扩展,见 `lints/memory_child_session_shares_connection`)——要盲审,发现阶段别把结论存进 memory,确认者的 ask 里写明召回内容不是证据。§8 检查单加一句。
+- **D54-1 的守卫**:pattern `lints/skill_votes_read_schema_fields`——扫 `skills/*/SKILL.md` 的 js 代码块:带 `schema:` 的调用赋给哪个集合,这个集合之后经 `filter`/`find`/`some` 这类回调读的字段必须在该 schema 的 `properties` 里(`map` 之后不再是投票,链到那里为止);schema 没在同块声明也报。修复前这条 lint 报两处,修复后绿。
+- **D54 不做的**:审计的第 2、4 两条属实但不改——`task_create` 先启动后登记的毫秒级窗口(领取 id → `spawn` → `recordCreate`;崩溃恰好落在其中会漏登记,`.claim`/`.log`/`.exit` 三个文件仍在)按「不为超小概率事件做大规模适配」不动;后台任务在会话离线期间结束、重启后不补通知是功能缺口(状态 `bg_list` 查得到),做不做等用户定。

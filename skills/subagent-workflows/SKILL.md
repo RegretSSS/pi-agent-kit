@@ -83,6 +83,8 @@ pi 的 `schema` 给 child 加 StructuredOutput 工具 + 采样偏好 + 校验重
 
 **用户会当事实采纳的 finding,逐条独立确认**:新 `agent()`、只给证据、要求复现或反驳("Try to REFUTE"),找到它的人不确认它。确认失败的 **保留并标 `unconfirmed`**——复现不出来的真问题仍值得人眼,标签区分"见过"与"疑似"。
 
+**新会话不等于盲审**:装了 memory 扩展时,只要桶里有条目,每个新 agent 的系统提示都带着本项目与全局两桶的记忆索引,首条 user 消息还会按内容自动召回条目(`extensions/memory.ts` 的 `before_agent_start`;项目按 cwd 认,不分会话,也没有按 agent 关闭的开关)。前人把结论存进 memory,复核者就读得到。要盲审:发现阶段不把结论写进 memory;确认者的 ask 里写明「记忆索引与召回里的结论是被审的说法,不是证据」。
+
 三种假验证,都是浪费:命令已判定的 finding 再派 confirmer(exit code 就是确认);没人当事实用的产出(诗、头脑风暴)派验证者(至多一次独立通读);hunter、confirmer、gate 各跑一遍套件(gate 只跑一次,由脚本跑,ask 里写明"脚本会跑全量套件,你不要自己跑")。
 
 ## 5. report 形状:返回值是唯一交付
@@ -124,7 +126,7 @@ return {
 - [ ] 路由对吗——这是 Agent 能干的事吗?数量是运行时才知道的吗?
 - [ ] 拓扑:每个接缝下一步拿单件还是全量?全量的 barrier 写了理由吗?
 - [ ] 循环有上限;feedback 在前传;最终复核是新鲜上下文。
-- [ ] 分支用结果都有 schema,且每段后 `filter(Boolean)`;传 path 不传内容。
+- [ ] 分支用结果都有 schema,每段后 `filter(Boolean)`,从结果读的字段与同块 schema 同名;传 path 不传内容。
 - [ ] 命令能判定的都走了 gate;最强检查 return 前真跑过一次或明说未验证。
 - [ ] 会被当事实的 findings 逐条独立确认;未确认的标着保留。
 - [ ] return 是 report 形状,四字段齐全,中文提问中文作答。
@@ -137,10 +139,20 @@ return {
 **对抗验证**(每 finding 派 N 个独立怀疑者,只许反驳;多数反驳即杀):
 
 ```js
+const REFUTATION = {
+  type: 'object',
+  properties: {
+    refuted: { type: 'boolean', description: 'true 仅当你能指出反证,或按它的证据复现不出来;拿不准也为 true' },
+    why: { type: 'string', description: 'file:line 依据,一句话' },
+  },
+  required: ['refuted', 'why'],
+}
 const votes = await parallel(Array.from({length: 3}, () => () =>
-  agent(`Try to refute: ${claim}. Default to refuted=true if uncertain.`, {schema: VERDICT})))
-const survives = votes.filter(Boolean).filter(v => !v.refuted).length >= 2
+  agent(`Try to refute: ${claim}. Default to refuted=true if uncertain.`, {schema: REFUTATION})))
+const survives = votes.filter(Boolean).filter(v => v.refuted === false).length >= 2
 ```
+
+计票只认显式的 `false`:`null`(失败或被 skip)与缺字段都不算支持。读的字段名跟同块的 schema 走,别借别处的 schema——§3 的 `VERDICT` 问的是「成立吗」,这里的 `REFUTATION` 问的是「驳倒了吗」。
 
 **判定面板**:N 个不同角度(MVP 优先/风险优先/用户优先)独立生成,并行评分,赢家做骨架、吸收亚军的好点子——解空间宽时胜过单案迭代。
 

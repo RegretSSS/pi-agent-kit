@@ -494,3 +494,25 @@ class TestTaskPruneBehavioralReplays:
         assert load("task_prune_skips_cold_history").problems() == []
         assert load("task_prune_prunes_kept_tail").problems() == []
         assert load("task_prune_chain_keeps_every_member").problems() == []
+
+
+class TestSkillVotesReadSchemaFields:
+    FIXED = """```js
+const REFUTATION = { type: 'object', properties: { refuted: { type: 'boolean' }, why: { type: 'string' } }, required: ['refuted'] }
+const votes = await parallel(items.map((it) => agent(`Refute ${it.id}`, { schema: REFUTATION })))
+const survives = votes.filter(Boolean).filter((v) => v.refuted === false).length >= 2
+```"""
+
+    def flagged(self, tmp_path, code: str) -> list[str]:
+        mod = load("skill_votes_read_schema_fields")
+        (tmp_path / "skills" / "demo").mkdir(parents=True)
+        (tmp_path / "skills" / "demo" / "SKILL.md").write_text(code, encoding="utf8")
+        return mod.lint(tmp_path)
+
+    def test_declared_field_passes_and_item_callbacks_are_not_votes(self, tmp_path) -> None:
+        assert self.flagged(tmp_path, self.FIXED) == []
+
+    def test_field_outside_the_schema_is_flagged(self, tmp_path) -> None:
+        swapped = self.FIXED.replace("refuted: { type: 'boolean' }", "holds: { type: 'boolean' }").replace("v.refuted === false", "!v.refuted")
+        found = self.flagged(tmp_path, swapped)
+        assert len(found) == 1 and "读 `refuted`" in found[0] and "只声明了 holds、why" in found[0]
