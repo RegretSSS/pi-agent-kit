@@ -54,8 +54,8 @@ def deviations(out: dict) -> list[str]:
     retentions = [item.get("text", "") for item in notes if "任务边界保留段" in item.get("text", "")]
     kept = retentions[0] if len(retentions) == 1 else ""
     shown = [line for text in retentions for line in text.splitlines() if line.startswith("披露") or line.startswith("- bg")]
-    if not kept.endswith(f"披露:一并剪掉不属于上述任务的条目 1 条(类型与首句):\n- bg-notice — {NOTICE}"):
-        found.append(f"区间里别的扩展的消息被一并剪掉时,保留消息要逐条列出类型与首句——只报条数,别的任务的失败句柄与失败状态就从模型视图里消失: 保留消息 {len(retentions)} 条,披露行 {shown}")
+    if not kept.endswith(f"披露:随本次剪除移除的早先条目 1 条(类型与摘录):\n- bg-notice — {NOTICE}"):
+        found.append(f"区间里别的扩展的消息被一并剪掉时,保留消息要逐条列出类型与摘录——只报条数,别的任务的失败句柄与失败状态就从模型视图里消失: 保留消息 {len(retentions)} 条,披露行 {shown}")
     if any(item["id"] == "notice" for item in notes):
         found.append("被披露的那条通知本身应已离场(它的内容以一行披露留在保留消息里)")
     return found

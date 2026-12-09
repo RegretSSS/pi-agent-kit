@@ -516,7 +516,7 @@ export function disclosureLine(entry: BranchEntry): string {
 }
 
 export function disclosureLines(disclosed: string[]): string[] {
-	return [`披露:一并剪掉不属于上述任务的条目 ${disclosed.length} 条(类型与首句):`, ...disclosed.map((line) => `- ${line}`)];
+	return [`披露:随本次剪除移除的早先条目 ${disclosed.length} 条(类型与摘录):`, ...disclosed.map((line) => `- ${line}`)];
 }
 
 export function retentionText(tasks: TaskRecord[], disclosed: string[], keep: number): string {

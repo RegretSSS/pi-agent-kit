@@ -133,7 +133,7 @@
 - 设计在 `docs/task-prune-plan.md`（经 pi-backend 对抗评审与再核）。todo 契约加 `type`（explore/write）、`callId`、`completion`；`todo.requireCompletion` 三档 `auto`（默认：task-prune 在场才拒收）/`true`/`false`；completion 一句话写清结论即合格，超 2000 字符截断回告
 - 两个默认触发点（`in_progress`、`add`）加可选闲置触发（须 `requirePressure` 开且 `idleTurns` 设了轮数，登记轮不计数、用户消息清零）；提交点只有 `turn_end` boundary，草稿带回 `event.entries`，压缩中不提交
 - 默认判据只有最小净回收 30000 token（相邻串联凑门槛，链不过退回按簇各算；起点已被剪掉的候选不受门槛扣留；串联成簇的合并方案记全链上每一个任务——D50-2，behavioral `lints/task_prune_chain_keeps_every_member` 自带还原必红）加结构检查（未完成任务足迹从最早一代锚算起，相交则整簇推迟；配对靠构造保证、自检兜底）
-- 区间处置：user 一律保留；assistant 仅当非产物型且全部结果都在区间内才整条省略，否则保留并把非产物结果置换为占位；产物型 = write/edit/命中写盘特征的 bash；其它扩展的 custom_message 省略并逐条披露(类型与首句)
+- 区间处置：user 一律保留；assistant 仅当非产物型且全部结果都在区间内才整条省略，否则保留并把非产物结果置换为占位；产物型 = write/edit/命中写盘特征的 bash；其它扩展的 custom_message 省略并逐条披露(类型与摘录)
 - 保留消息全程滚动一条（最近 10 个任务留全文，更早压一行），`details` 带 committed 记录；只写评估记录与保留消息两类条目，锚与候选从 `todo-op` fold；`/prune` 读最近一条评估
 - 与 session-trim 的最小适配（D49-9）：评估时索引只从最近一次 compaction 的首个保留条目起建，不碰它之前的冷条目的正文（访问即回读）；behavioral `lints/task_prune_skips_cold_history` 守着
 - 与会话压缩的交集（D50-1）：pi 压缩后模型视图 = 压缩摘要 + 从首个保留条目（`firstKeptEntryId`）到压缩点之间的尾段 + 其后的条目；剪裁起点同样落在首个保留条目上。尾段里完成的任务照常剪、不判作废；只有完成结果已被压缩摘要掉的候选才作废（不推迟：它永远剪不了）。终点仍在视图里的历史任务进新的保留消息，已被摘要掉的交给压缩摘要（P3 的确定性摘要接手）；behavioral `lints/task_prune_prunes_kept_tail`（自带还原必红）守着

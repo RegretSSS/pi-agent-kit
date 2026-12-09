@@ -344,5 +344,5 @@ def test_zero_completion_and_disclosure_render_gracefully() -> None:
     assert [item["id"] for item in verdicts(out, "pruned")] == [1]
     text = retentions(out)[0]["text"]
     assert "完成描述:(无)" in text
-    assert text.endswith("披露:一并剪掉不属于上述任务的条目 2 条(类型与首句):\n- other.extension — 别的扩展的提醒\n- bg-notice — [bg] task 20261128090000-1-abcd exited (code 1): npm test")
+    assert text.endswith("披露:随本次剪除移除的早先条目 2 条(类型与摘录):\n- other.extension — 别的扩展的提醒\n- bg-notice — [bg] task 20261128090000-1-abcd exited (code 1): npm test")
     assert "notice" not in [item["id"] for item in out["view"] if item["role"] == "custom_message"]
