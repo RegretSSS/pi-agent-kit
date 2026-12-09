@@ -262,8 +262,30 @@ def test_bg_status_idle_waits_for_everything(tmp_path) -> None:
     assert idle["details"]["idle"] is True and 700 <= idle["details"]["waitedMs"] < 8000 and "已空闲" in idle["text"]
     assert bogus["isError"] is True and "until 需为" in bogus["text"]
     assert bare["isError"] is True and "缺句柄" in bare["text"]
-    noted = tools({"features": NO_KIT, "calls": [{"tool": "bg_status", "params": {"until": "idle"}}]}, tmp_path)[0]
-    assert noted["details"]["idle"] is True and "workflow 运行态不可得" in noted["text"]
+    noted = tools({"features": NO_KIT, "upstream": {"list": {"agents": []}}, "calls": [{"tool": "bg_status", "params": {"until": "idle"}}]}, tmp_path)[0]
+    assert noted["details"]["idle"] is True and "没有 run 的记录" in noted["text"]
+
+
+def test_bg_status_idle_is_not_claimed_over_a_source_it_cannot_see(tmp_path) -> None:
+    calls = [{"tool": "bg_status", "params": {"until": "idle"}}]
+    seen = tools({"features": NO_KIT, "upstream": {"list": {"agents": []}}, "calls": calls}, tmp_path)[0]
+    assert seen["details"]["idle"] is True and "没有 run 的记录" in seen["text"]
+    journaled = tools({"features": NO_KIT, "upstream": {"list": {"agents": []}}, "journal": [{"index": 0, "ok": True, "text": "a"}], "calls": calls}, tmp_path)[0]
+    assert journaled["details"]["idle"] is False and journaled["details"]["unknown"] == ["wf:wf_test1234"] and "wf:wf_test1234 是否结束未能确认" in journaled["text"]
+    deaf = tools({"features": NO_LIST, "upstream": {"workflow_list": {"runs": []}}, "calls": calls}, tmp_path)[0]
+    assert deaf["details"]["idle"] is False and deaf["details"]["unknown"] == ["agent"] and "子代理是否结束未能确认" in deaf["text"]
+
+
+def test_bg_status_idle_waits_through_a_lost_query(tmp_path) -> None:
+    journal = [{"index": 0, "ok": True, "text": "a"}]
+    listing = {"list": {"agents": []}}
+    lost_runs = {"flipAfterMs": 500, "data": {"runs": [RUN]}, "then": {"throw": "channel down"}}
+    back_runs = {"flipAfterMs": 500, "data": {"throw": "channel down"}, "then": {"runs": [dict(RUN, status="completed")]}}
+    lost = tools({"upstream": dict(listing, workflow_list=lost_runs), "journal": journal, "calls": [{"tool": "bg_status", "params": {"until": "idle", "wait": 3}}]}, tmp_path)[0]
+    assert lost["details"]["idle"] is False and lost["details"]["unknown"] == ["wf:wf_test1234"] and lost["details"]["waitedMs"] >= 2800
+    back = tools({"upstream": dict(listing, workflow_list=back_runs), "journal": journal, "calls": [{"tool": "bg_status", "params": {"until": "idle", "wait": 8}}]}, tmp_path)[0]
+    assert back["details"]["idle"] is True and 500 <= back["details"]["waitedMs"] < 5000 and "已空闲" in back["text"]
+
 
 
 def test_bg_log_agent_transcript(tmp_path) -> None:

@@ -1052,9 +1052,10 @@ async function stopTask(task: TaskRecord): Promise<TaskRecord | undefined> {
 	return registry.get(task.id);
 }
 
-async function busyBackground(ctx: SessionContext): Promise<{ handles: string[]; notes: string[] }> {
+async function busyBackground(ctx: SessionContext): Promise<{ handles: string[]; unknown: string[]; notes: string[] }> {
 	await settleOwnExits();
 	const handles: string[] = [];
+	const unknown: string[] = [];
 	const notes: string[] = [];
 	for (const task of await registry.list()) {
 		if (task.state !== "running" || task.orphanAt) continue;
@@ -1067,16 +1068,22 @@ async function busyBackground(ctx: SessionContext): Promise<{ handles: string[];
 		for (const agent of agents.agents) {
 			if (!AGENT_TERMINAL_STATUSES.has(agent.status)) handles.push(`agent:${agent.id}`);
 		}
-	}
+	} else if (agents.state === "unavailable") unknown.push("agent");
 	const listing = await listWorkflowRuns(ctx);
 	if (listing.status === "rpc") {
 		for (const run of listing.runs) {
 			if (!WORKFLOW_TERMINAL_STATUSES.has(run.status)) handles.push(`wf:${run.id}`);
 		}
-	} else if (listing.status !== "absent") {
-		notes.push("workflow 运行态不可得(RPC 不可达),未计入");
+	} else if (listing.status === "journal") {
+		unknown.push(...listing.ids.map((id) => `wf:${id}`));
+	} else if (listing.status === "unreachable") {
+		notes.push("workflow 运行态不可得(RPC 不可达),本会话没有 run 的记录,未计入");
 	}
-	return { handles, notes };
+	return { handles, unknown, notes };
+}
+
+function unconfirmed(entry: string): string {
+	return entry === "agent" ? "子代理快照通道不应,子代理是否结束未能确认" : `workflow 运行态不可得(RPC 不可达),${entry} 是否结束未能确认`;
 }
 
 async function taskSection(): Promise<Section> {
@@ -1221,7 +1228,7 @@ async function journalFallbackStatus(key: string, ctx: SessionContext, lines: nu
 		parameters: Type.Object({
 			handle: Type.Optional(Type.String({ description: `句柄;until=idle 时可省略。${HANDLE_HELP}` })),
 			wait: Type.Optional(Type.Integer({ minimum: 1, maximum: WAIT_MAX_SECONDS, description: "最长等待秒数" })),
-			until: Type.Optional(Type.String({ description: "exit(默认:句柄目标退出)| idle(本会话的命令任务/子代理/workflow 全部结束)" })),
+			until: Type.Optional(Type.String({ description: "exit(默认:句柄目标退出)| idle(本会话的命令任务/子代理/workflow 全部结束;有一类查不到时回「未能确认空闲」)" })),
 			lines: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "wf 详情的 logs/agents 尾部行数,默认 20" })),
 		}),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -1229,11 +1236,18 @@ async function journalFallbackStatus(key: string, ctx: SessionContext, lines: nu
 				return textResult(`until 需为 exit | idle,收到 ${params.until}`, {}, true);
 			}
 			if (params.until === "idle") {
-				const busy = async () => (await busyBackground(ctx)).handles.length === 0;
-				const waitedMs = params.wait ? await waitUntil(busy, params.wait * 1000, signal, SLOW_INTERVAL_MS) : 0;
+				const settled = async () => {
+					const state = await busyBackground(ctx);
+					return state.handles.length === 0 && state.unknown.length === 0;
+				};
+				const waitedMs = params.wait ? await waitUntil(settled, params.wait * 1000, signal, SLOW_INTERVAL_MS) : 0;
 				const state = await busyBackground(ctx);
 				const waited = waitedMs > 0 ? `(waited=${Math.round(waitedMs / 1000)}s)` : "";
 				const notes = state.notes.length > 0 ? `\n${state.notes.join("\n")}` : "";
+				if (state.unknown.length > 0) {
+					const running = state.handles.length > 0 ? `;仍在跑 ${state.handles.length} 项: ${state.handles.join(" ")}` : "";
+					return textResult(`本会话后台未能确认空闲${waited}: ${state.unknown.map(unconfirmed).join(";")}${running}${notes}`, { idle: false, unknown: state.unknown, busy: state.handles, waitedMs, notes: state.notes });
+				}
 				if (state.handles.length === 0) return textResult(`本会话后台已空闲${waited}${notes}`, { idle: true, waitedMs, notes: state.notes });
 				return textResult(`本会话仍有 ${state.handles.length} 项后台未结束${waited}: ${state.handles.join(" ")}${notes}`, { idle: false, busy: state.handles, waitedMs, notes: state.notes });
 			}
