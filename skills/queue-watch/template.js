@@ -14,7 +14,7 @@ const WINDOW_LOOPS = 100
 const LOOP_SLEEP_S = 5
 const MAX_ROUNDS = 40
 
-const WATCH_BASH = `OFF=$(cat ${OFFSET_FILE} 2>/dev/null || wc -l < ${WATCH_LOG}); CUR=$(wc -l < ${WATCH_LOG}); M=$(tail -n +$((OFF+1)) ${WATCH_LOG} | grep -E '${LINE_ANCHOR}(${TRIGGER_RE})' | head -3); if [ -n "$M" ]; then printf 'EXIT=0\\n%s\\nNEW_TOTAL=%s\\n' "$M" "$CUR"; exit 0; fi; printf '%s\\n' "$CUR" > ${OFFSET_FILE}.tmp && mv ${OFFSET_FILE}.tmp ${OFFSET_FILE}; for i in $(seq 1 ${WINDOW_LOOPS}); do sleep ${LOOP_SLEEP_S}; CUR=$(wc -l < ${WATCH_LOG}); M=$(tail -n +$((OFF+1)) ${WATCH_LOG} | grep -E '${LINE_ANCHOR}(${TRIGGER_RE})' | head -3); if [ -n "$M" ]; then printf 'EXIT=0\\n%s\\nNEW_TOTAL=%s\\n' "$M" "$CUR"; exit 0; fi; printf '%s\\n' "$CUR" > ${OFFSET_FILE}.tmp && mv ${OFFSET_FILE}.tmp ${OFFSET_FILE}; done; printf 'EXIT=42\\nNEW_TOTAL=%s\\n' "$CUR"; exit 0`
+const WATCH_BASH = `scan() { CUR=$(wc -l < ${WATCH_LOG}); N=$((CUR-OFF)); [ "$N" -lt 0 ] && N=0; M=$(tail -n +$((OFF+1)) ${WATCH_LOG} | head -n "$N" | grep -n -E '${LINE_ANCHOR}(${TRIGGER_RE})' | head -3); if [ -n "$M" ]; then LAST=$(printf '%s\\n' "$M" | tail -n 1 | cut -d: -f1); printf 'EXIT=0\\n'; printf '%s\\n' "$M" | cut -d: -f2-; printf 'NEW_TOTAL=%s\\n' $((OFF+LAST)); return 0; fi; printf '%s\\n' "$CUR" > ${OFFSET_FILE}.tmp && mv ${OFFSET_FILE}.tmp ${OFFSET_FILE}; return 1; }; OFF=$(cat ${OFFSET_FILE} 2>/dev/null || wc -l < ${WATCH_LOG}); scan && exit 0; for i in $(seq 1 ${WINDOW_LOOPS}); do sleep ${LOOP_SLEEP_S}; scan && exit 0; done; printf 'EXIT=42\\nNEW_TOTAL=%s\\n' "$CUR"; exit 0`
 
 const WATCH_PROMPT = [
   `跑下面这条 bash 命令,把 stdout 原样完整返回,一行都不要改写、摘要或省略。`,
@@ -66,7 +66,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
     continue
   }
   return {
-    conclusion: `hub.log 捕到 ${window.matched.length} 条触发行(第 ${round} 轮)。分诊前先验偏移仍为旧值(bash: cat ${OFFSET_FILE},若已被推进说明他人已处理,跳过分诊);处理完成后原子推进偏移:bash: printf '%s\\n' ${window.newTotal} > ${OFFSET_FILE}.tmp && mv ${OFFSET_FILE}.tmp ${OFFSET_FILE};推进后重布守望(SubagentWorkflow scriptPath 本模板)。`,
+    conclusion: `hub.log 捕到 ${window.matched.length} 条触发行(第 ${round} 轮)。分诊前先验偏移仍为旧值(bash: cat ${OFFSET_FILE},若已被推进说明他人已处理,跳过分诊);处理完成后原子推进偏移:bash: printf '%s\\n' ${window.newTotal} > ${OFFSET_FILE}.tmp && mv ${OFFSET_FILE}.tmp ${OFFSET_FILE};推进后重布守望(SubagentWorkflow scriptPath 本模板;偏移只到本批最后一条,其后还有匹配时下一轮带来)。`,
     matched: window.matched,
     newTotal: window.newTotal,
     offsetFile: OFFSET_FILE,

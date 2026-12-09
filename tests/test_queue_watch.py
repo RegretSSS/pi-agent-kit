@@ -13,9 +13,9 @@ def extract_watch_bash() -> str:
     return m.group(1)
 
 
-def run_window(tmp: Path, log_lines: list[str], offset: str | None, loops: str = "1", sleep: str = "0") -> subprocess.CompletedProcess:
+def run_window(tmp: Path, log_lines: list[str], offset: str | None, loops: str = "1", sleep: str = "0", unwritten: str = "") -> subprocess.CompletedProcess:
     log = tmp / "watch.log"
-    log.write_text("".join(line + "\n" for line in log_lines), encoding="utf8")
+    log.write_text("".join(line + "\n" for line in log_lines) + unwritten, encoding="utf8")
     offset_file = tmp / "watch.offset"
     if offset is not None:
         offset_file.write_text(offset, encoding="utf8")
@@ -42,8 +42,27 @@ def test_window_hits_and_keeps_offset(tmp_path) -> None:
     out = result.stdout
     assert "EXIT=0" in out
     assert "bounce abc123" in out
-    assert "NEW_TOTAL=3" in out
+    assert "NEW_TOTAL=2" in out
     assert tmp_path.joinpath("watch.offset").read_text().strip() == "0"
+
+
+def test_window_stops_at_the_last_delivered_match(tmp_path) -> None:
+    log = ["[ok] quiet"] + [f"[2026-11-05 21:00:0{n}] bounce hit{n}" for n in range(1, 6)] + ["[ok] tail"]
+    first = run_window(tmp_path, log, offset="0")
+    assert first.stdout.splitlines() == ["EXIT=0", log[1], log[2], log[3], "NEW_TOTAL=4"]
+    assert tmp_path.joinpath("watch.offset").read_text().strip() == "0"
+    assert run_window(tmp_path, log, offset="0").stdout == first.stdout
+    second = run_window(tmp_path, log, offset="4")
+    assert second.stdout.splitlines() == ["EXIT=0", log[4], log[5], "NEW_TOTAL=6"]
+    assert tmp_path.joinpath("watch.offset").read_text().strip() == "4"
+
+
+def test_window_leaves_an_unwritten_last_line_for_the_next_window(tmp_path) -> None:
+    partial = run_window(tmp_path, ["[ok] whole"], offset="0", unwritten="[2026-11-05 21:00:00] bounce still being wr")
+    assert "EXIT=42" in partial.stdout and "bounce" not in partial.stdout
+    assert tmp_path.joinpath("watch.offset").read_text().strip() == "1"
+    whole = run_window(tmp_path, ["[ok] whole", "[2026-11-05 21:00:00] bounce whole now"], offset="1")
+    assert whole.stdout.splitlines() == ["EXIT=0", "[2026-11-05 21:00:00] bounce whole now", "NEW_TOTAL=2"]
 
 
 def test_window_ignores_unanchored_trigger_words(tmp_path) -> None:
