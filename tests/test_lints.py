@@ -105,6 +105,62 @@ class TestZeroComments:
         (tmp_path / "b.ts").write_text("const u = 'https://x.dev/a';\n")
         assert mod.lint(tmp_path) == []
 
+    def test_a_template_a_string_and_a_regular_expression_are_not_comments(self, tmp_path) -> None:
+        mod = load("zero_comments")
+        (tmp_path / "a.ts").write_text(
+            'const empty = "//";\n'
+            r"const RELATIVE = /^\.\//;" + "\n"
+            "const summary = `## Goal\n"
+            "## Constraints & Preferences\n"
+            "### Done\n"
+            "#3 a.pdf, page 2\n"
+            "`;\n"
+            "const shell = `if [ -d ${dir} ]; then\n"
+            "  # the folder's own part stands for it\n"
+            "fi`;\n"
+            "const half = (a + b) / 2;\n"
+            "const step = a++ / 2;\n"
+            "const whole = total / 2;\n"
+        )
+        (tmp_path / "b.sh").write_text("#!/usr/bin/env bash\n# a note\ntrue\n")
+        (tmp_path / "c.ts").write_text("const x = 1; // a note\n/* one\n   two */\n")
+        found = mod.lint(tmp_path)
+        assert [line.rsplit(":", 2)[1] for line in found] == ["2", "1", "2", "3"]
+
+    def test_the_notice_that_opens_a_file_stays_and_no_other_comment_does(self, tmp_path) -> None:
+        mod = load("zero_comments")
+        notice = ["Copyright 2026 Example", "", 'Licensed under the Apache License, Version 2.0 (the "License");']
+        (tmp_path / "a.py").write_text("#!/usr/bin/env python3\n" + "".join("# " + line + "\n" for line in notice) + "import os\n# a note\n")
+        (tmp_path / "b.ts").write_text("".join("// " + line + "\n" for line in notice) + "export const x = 1;\n// a note\n")
+        (tmp_path / "c.py").write_text("import os\n# Copyright 2026 Example\n# a note\n")
+        (tmp_path / "d.ts").write_text("export const x = 1;\n// Copyright 2026 Example\n// a note\n")
+        (tmp_path / "e.py").write_text("# Copyright 2026 Example\n\nimport os\n# a note\n")
+        found = mod.lint(tmp_path)
+        assert [line.rsplit(":", 2)[1] for line in found] == ["6", "5", "2", "3", "2", "3", "4"]
+
+    def test_the_first_line_an_interpolation_and_what_follows_a_statement_head_are_read_as_code(self, tmp_path) -> None:
+        mod = load("zero_comments")
+        (tmp_path / "a.py").write_text("# a note\nimport os\n")
+        (tmp_path / "b.sh").write_text("# a note\ntrue\n")
+        (tmp_path / "c.ts").write_text(
+            "const a = `x${b /* one */}y`;\n"
+            "const d = `x${e // two\n"
+            "}y`;\n"
+            "if (f) /[`]/g.test(h);\n"
+            "// three\n"
+        )
+        found = mod.lint(tmp_path)
+        assert [line.rsplit(":", 2)[1] for line in found] == ["1", "1", "1", "2", "5"]
+
+    def test_what_stands_inside_an_interpolation_is_not_taken_for_a_comment(self, tmp_path) -> None:
+        mod = load("zero_comments")
+        (tmp_path / "a.ts").write_text(
+            "const a = `x${b === \"//\" ? `y${c}` : `${d / 2}`}z`;\n"
+            "const e = `${{ one: `${f}` }}`;\n"
+            "const g = while_(``) / 2;\n"
+        )
+        assert mod.lint(tmp_path) == []
+
 
 class TestAgentsmdIndexConsistency:
     def test_absent_dir_passes(self, tmp_path) -> None:
