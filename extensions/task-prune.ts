@@ -6,6 +6,7 @@ export const TODO_OP_ENTRY = "todo-op";
 export const DEFAULTS = { minNetTokens: 30000, historyKeep: 10, idleTurns: 0, peakBudgetTokens: 300000, peakBudgetRatio: 0.5, exploreTokens: 65000, writeTokens: 20000 } as const;
 export const PLACEHOLDER = "[任务级剪裁:此工具结果属于已完成任务的过程,已省略;结论见任务边界保留段]";
 export const RETENTION_HEAD = "[任务边界保留段]";
+export const DISCLOSURE_CHARS = 120;
 export const RETENTION_NOTE = "以下已完成任务的工作过程已从模型视图里确定性剪除(不调模型);原始条目仍在会话文件里。在此基础上继续,不要重做;需要细节时读相关文件,或按「原始区间」里的完成调用回看。";
 const PRESENT: unique symbol = Symbol.for("pi-agent-kit.task-prune.present");
 type PresenceHolder = typeof globalThis & { [PRESENT]?: Set<object> };
@@ -48,7 +49,7 @@ type Region = { id: number; from: number; to: number };
 type Tracked = { id: number; text: string; type: TodoType; open: boolean; started: boolean; anchorCallId?: string; anchorOp: number; earliestCallId?: string; status: TodoStatus; era: number };
 type Index = { calls: Map<string, number>; results: Map<string, number>; order: Map<number, string[]> };
 type Placed = { candidate: Candidate; start: number; end: number };
-type Plan = { members: Placed[]; start: number; end: number; tasks: TaskRecord[]; omit: number[]; replace: number[]; disclosed: number; gross: number; net: number; blocked: string | null };
+type Plan = { members: Placed[]; start: number; end: number; tasks: TaskRecord[]; omit: number[]; replace: number[]; disclosed: string[]; gross: number; net: number; blocked: string | null };
 type Draft = { type: "context_edit"; targetId: string; replacement: { content: { type: "text"; text: string }[] } | null } | { type: "custom"; customType: string; data?: unknown } | { type: "custom_message"; customType: string; content: string; display: boolean; details?: unknown };
 export type Evaluation = { record: CommittedRecord | null; verdicts: Verdict[]; text: string };
 
@@ -338,7 +339,7 @@ export function planSpan(branch: BranchEntry[], index: Index, ledger: Ledger, po
 	const end = rawEnd;
 	const omit: number[] = [];
 	const replace: number[] = [];
-	let disclosed = 0;
+	const disclosed: string[] = [];
 	let gross = 0;
 	const placeholder = estimateTokens(PLACEHOLDER);
 	const inside = (position: number | undefined): position is number => position !== undefined && position >= start && position <= end;
@@ -348,7 +349,7 @@ export function planSpan(branch: BranchEntry[], index: Index, ledger: Ledger, po
 			if (entry.customType === RETENTION_ENTRY || ledger.omitted.has(entry.id)) continue;
 			omit.push(position);
 			gross += estimateEntry(entry);
-			disclosed += 1;
+			disclosed.push(disclosureLine(entry));
 			continue;
 		}
 		if (entry.type !== "message") continue;
@@ -386,8 +387,8 @@ export function planSpan(branch: BranchEntry[], index: Index, ledger: Ledger, po
 	}
 	const tasks = members.map((member) => taskRecord(branch, index, member, ledger.horizon));
 	let increment = 0;
-	for (const task of tasks) increment += estimateTokens(retentionText([task], 0, 1));
-	if (disclosed) increment += estimateTokens(`披露:一并剪掉不属于上述任务的条目 ${disclosed} 条。`);
+	for (const task of tasks) increment += estimateTokens(retentionText([task], [], 1));
+	if (disclosed.length) increment += estimateTokens(disclosureLines(disclosed).join("\n"));
 	const clash = unfinishedRegions(branch, index, ledger).find(({ from, to }) => from <= end && to > start);
 	return { members, start, end, tasks, omit, replace, disclosed, gross, net: gross - increment, blocked: clash ? `区间含未完成任务 #${clash.id} 的足迹` : pairingOk(branch, index, ledger, omit, replace) ? null : "配对不平" };
 }
@@ -435,7 +436,7 @@ export function evaluate(branch: BranchEntry[], ledger: Ledger, policy: PrunePol
 	const tasks: TaskRecord[] = [];
 	const omit: number[] = [];
 	const replace: number[] = [];
-	let disclosed = 0;
+	const disclosed: string[] = [];
 	let net = 0;
 	let chains = 0;
 	const carried = (member: Placed): boolean => ledger.omitted.has(branch[Math.max(member.start, ledger.horizon)].id);
@@ -448,7 +449,7 @@ export function evaluate(branch: BranchEntry[], ledger: Ledger, policy: PrunePol
 		tasks.push(...plan.tasks);
 		omit.push(...plan.omit);
 		replace.push(...plan.replace);
-		disclosed += plan.disclosed;
+		disclosed.push(...plan.disclosed);
 		net += plan.net;
 		chains += 1;
 	};
@@ -487,9 +488,9 @@ export function evaluate(branch: BranchEntry[], ledger: Ledger, policy: PrunePol
 	}
 	if (chain.length) settleChain();
 	const record: CommittedRecord | null = tasks.length
-		? { kind: "committed", trigger, tasks, omitted: omit.map((position) => branch[position].id), replaced: replace.map((position) => branch[position].id), disclosed, netTokens: net, chains }
+		? { kind: "committed", trigger, tasks, omitted: omit.map((position) => branch[position].id), replaced: replace.map((position) => branch[position].id), disclosed: disclosed.length, netTokens: net, chains }
 		: null;
-	return { record, verdicts, text: record ? retentionText(history(ledger, branch, tasks), record.disclosed, policy.historyKeep) : "" };
+	return { record, verdicts, text: record ? retentionText(history(ledger, branch, tasks), disclosed, policy.historyKeep) : "" };
 }
 
 export function history(ledger: Ledger, branch: BranchEntry[], fresh: TaskRecord[]): TaskRecord[] {
@@ -509,7 +510,16 @@ export function firstSentence(text: string): string {
 	return head.trim() || "(无)";
 }
 
-export function retentionText(tasks: TaskRecord[], disclosed: number, keep: number): string {
+export function disclosureLine(entry: BranchEntry): string {
+	const head = firstSentence(contentText(entry.content));
+	return `${entry.customType} — ${head.length > DISCLOSURE_CHARS ? `${head.slice(0, DISCLOSURE_CHARS)}…` : head}`;
+}
+
+export function disclosureLines(disclosed: string[]): string[] {
+	return [`披露:一并剪掉不属于上述任务的条目 ${disclosed.length} 条(类型与首句):`, ...disclosed.map((line) => `- ${line}`)];
+}
+
+export function retentionText(tasks: TaskRecord[], disclosed: string[], keep: number): string {
 	const lines = [RETENTION_HEAD, RETENTION_NOTE, ""];
 	const full = Math.max(0, tasks.length - keep);
 	for (const [at, task] of tasks.entries()) {
@@ -524,7 +534,7 @@ export function retentionText(tasks: TaskRecord[], disclosed: number, keep: numb
 		}
 		lines.push("");
 	}
-	if (disclosed > 0) lines.push(`披露:一并剪掉不属于上述任务的条目 ${disclosed} 条。`);
+	if (disclosed.length > 0) lines.push(...disclosureLines(disclosed));
 	return lines.join("\n");
 }
 

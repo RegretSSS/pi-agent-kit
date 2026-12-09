@@ -113,7 +113,7 @@ if (scenario === "estimate") {
 } else if (scenario === "policy") {
 	out.policy = { ...prune.policyOf(payload.settings, payload.window), productive: [...prune.policyOf(payload.settings, payload.window).productive] };
 } else if (scenario === "retention") {
-	out.text = prune.retentionText(payload.tasks ?? [], payload.disclosed ?? 0, payload.keep ?? 10);
+	out.text = prune.retentionText(payload.tasks ?? [], payload.disclosed ?? [], payload.keep ?? 10);
 } else if (scenario === "fold") {
 	const branch = branchOf(payload.steps);
 	out.ledger = foldSummary(prune.foldLedger(prune.emptyLedger(), branch, 0), branch);

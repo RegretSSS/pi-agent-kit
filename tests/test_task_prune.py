@@ -340,6 +340,9 @@ def test_report_tells_candidates_and_last_evaluation() -> None:
 
 
 def test_zero_completion_and_disclosure_render_gracefully() -> None:
-    out = session([user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_big")), {"raw": {"type": "custom_message", "customType": "other.extension", "content": "别的扩展的提醒", "display": True}}, turn("a4", marked("c_done1", 1, "done")), turn("a5", added("c_add2", 2, "y"))])
+    out = session([user(), turn("a1", added("c_add1", 1, "x")), turn("a2", marked("c_in1", 1, "in_progress")), turn("a3", heavy("c_big")), {"raw": {"type": "custom_message", "customType": "other.extension", "content": "别的扩展的提醒", "display": True}}, {"raw": {"id": "notice", "type": "custom_message", "customType": "bg-notice", "content": "[bg] task 20261128090000-1-abcd exited (code 1): npm test\nlog: ~/.agents/tasks/20261128090000-1-abcd.log", "display": True}}, turn("a4", marked("c_done1", 1, "done")), turn("a5", added("c_add2", 2, "y"))])
     assert [item["id"] for item in verdicts(out, "pruned")] == [1]
-    assert "完成描述:(无)" in retentions(out)[0]["text"] and "披露:一并剪掉不属于上述任务的条目 1 条。" in retentions(out)[0]["text"]
+    text = retentions(out)[0]["text"]
+    assert "完成描述:(无)" in text
+    assert text.endswith("披露:一并剪掉不属于上述任务的条目 2 条(类型与首句):\n- other.extension — 别的扩展的提醒\n- bg-notice — [bg] task 20261128090000-1-abcd exited (code 1): npm test")
+    assert "notice" not in [item["id"] for item in out["view"] if item["role"] == "custom_message"]
